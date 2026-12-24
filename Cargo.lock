@@ -3574,6 +3574,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "chrono",
+ "futures-util",
  "hex",
  "orca-sync-protocol",
  "reqwest 0.12.28",
@@ -3583,6 +3584,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "uuid",
  "zeroize",
 ]
