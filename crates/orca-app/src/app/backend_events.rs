@@ -690,6 +690,11 @@ impl OrcaApp {
                         }
                     }
                 }
+                CoreEvent::SyncStatusChanged(_)
+                | CoreEvent::VaultStateChanged(_)
+                | CoreEvent::SyncSettingsApplied { .. }
+                | CoreEvent::AiThreadsUpdated
+                | CoreEvent::AiMediaReady { .. } => {}
             }
         }
 

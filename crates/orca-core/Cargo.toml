@@ -28,6 +28,11 @@ tradingview-rs = { workspace = true }
 orca-econ = { path = "../orca-econ" }
 orca-sync-protocol = { path = "../orca-sync-protocol" }
 zeroize = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+
+[dev-dependencies]
+orca-sync-server = { path = "../orca-sync-server" }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
