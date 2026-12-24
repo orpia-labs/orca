@@ -272,6 +272,169 @@ async fn test_upstream_introspect_caches_by_sha256_and_skips_failures() {
 }
 
 #[tokio::test]
+async fn test_upstream_introspect_custom_pointer_does_not_fallback_to_id() {
+    let app = Router::new().route(
+        "/me",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            match auth {
+                "Bearer missing-custom" => (
+                    axum::http::StatusCode::OK,
+                    Json(json!({ "id": "top-level-fallback" })),
+                ),
+                "Bearer blank-custom" => (
+                    axum::http::StatusCode::OK,
+                    Json(json!({ "data": { "uid": "   " }, "id": "top-level-fallback" })),
+                ),
+                "Bearer default-missing-user-id" => (
+                    axum::http::StatusCode::OK,
+                    Json(json!({ "id": "top-level-ok" })),
+                ),
+                "Bearer default-blank-user-id" => (
+                    axum::http::StatusCode::OK,
+                    Json(json!({ "user": { "id": "   " }, "id": "top-level-after-blank" })),
+                ),
+                _ => (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "unauthorized" })),
+                ),
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let custom = UpstreamIntrospectVerifier::new(
+        format!("http://{addr}/me"),
+        "/data/uid".to_string(),
+    )
+    .expect("custom verifier constructs");
+
+    let mut missing_custom = HeaderMap::new();
+    missing_custom.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer missing-custom"),
+    );
+    assert!(
+        matches!(
+            custom
+                .verify_request("GET", "/api/v1/sync/bootstrap", &missing_custom, None)
+                .await,
+            Err(AuthError::InvalidCredentials(_))
+        ),
+        "custom pointer must not fall back to top-level /id"
+    );
+
+    let mut blank_custom = HeaderMap::new();
+    blank_custom.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer blank-custom"),
+    );
+    assert!(
+        matches!(
+            custom
+                .verify_request("GET", "/api/v1/sync/bootstrap", &blank_custom, None)
+                .await,
+            Err(AuthError::InvalidCredentials(_))
+        ),
+        "custom pointer with blank value must not fall back to top-level /id"
+    );
+
+    let default = UpstreamIntrospectVerifier::new(
+        format!("http://{addr}/me"),
+        "/user/id".to_string(),
+    )
+    .expect("default verifier constructs");
+
+    let mut default_missing = HeaderMap::new();
+    default_missing.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer default-missing-user-id"),
+    );
+    let u_ok = default
+        .verify_request("GET", "/api/v1/sync/bootstrap", &default_missing, None)
+        .await
+        .expect("default /user/id pointer falls back to /id");
+    assert_eq!(u_ok.user_id, "top-level-ok");
+
+    let mut default_blank = HeaderMap::new();
+    default_blank.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer default-blank-user-id"),
+    );
+    let u_blank = default
+        .verify_request("GET", "/api/v1/sync/bootstrap", &default_blank, None)
+        .await
+        .expect("default /user/id pointer trims blank value and falls back to /id");
+    assert_eq!(u_blank.user_id, "top-level-after-blank");
+
+    server.abort();
+}
+
+#[test]
+fn test_allow_dev_tokens_env_requires_exact_one() {
+    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl EnvGuard {
+        fn set(vars: &[(&'static str, &'static str)]) -> Self {
+            let prev = vars
+                .iter()
+                .map(|(k, v)| {
+                    let old = std::env::var_os(k);
+                    std::env::set_var(k, v);
+                    (*k, old)
+                })
+                .collect();
+            Self(prev)
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, old) in self.0.drain(..) {
+                match old {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    for rejected in ["true", "TRUE", "yes", "0", ""] {
+        let _guard = EnvGuard::set(&[
+            ("SYNC_MEDIA_SIGNING_SECRET", "signing-secret-123456"),
+            ("SYNC_AUTH_MODE", "static_dev_tokens"),
+            (
+                "SYNC_DEV_TOKENS_JSON",
+                r#"{"tok":{"userId":"dev-1","email":"dev@orca.local"}}"#,
+            ),
+            ("SYNC_ALLOW_DEV_TOKENS", rejected),
+        ]);
+        assert!(
+            ServerConfig::from_env().is_err(),
+            "SYNC_ALLOW_DEV_TOKENS={rejected:?} must not enable static dev tokens"
+        );
+    }
+
+    let _guard = EnvGuard::set(&[
+        ("SYNC_MEDIA_SIGNING_SECRET", "signing-secret-123456"),
+        ("SYNC_AUTH_MODE", "static_dev_tokens"),
+        (
+            "SYNC_DEV_TOKENS_JSON",
+            r#"{"tok":{"userId":"dev-1","email":"dev@orca.local"}}"#,
+        ),
+        ("SYNC_ALLOW_DEV_TOKENS", "1"),
+    ]);
+    let cfg = ServerConfig::from_env().expect("SYNC_ALLOW_DEV_TOKENS=1 enables static dev tokens");
+    assert!(cfg.allow_dev_tokens);
+}
+
+#[tokio::test]
 async fn test_static_dev_tokens_disabled_unless_opted_in() {
     let mut tokens = BTreeMap::new();
     tokens.insert(

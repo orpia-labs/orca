@@ -185,7 +185,7 @@ impl ServerConfig {
         );
         let allow_dev_tokens = env::var("SYNC_ALLOW_DEV_TOKENS")
             .ok()
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+            .map(|v| v.trim() == "1")
             .unwrap_or(false);
 
         let mode_raw = env::var("SYNC_AUTH_MODE")

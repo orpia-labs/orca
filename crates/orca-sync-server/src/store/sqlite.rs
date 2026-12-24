@@ -226,70 +226,75 @@ impl SyncStore for SqliteSyncStore {
         let user_id = user_id.to_string();
         Box::pin(async move {
             self.run_blocking(move |conn| {
-                let latest_seq = read_counters(conn, &user_id)?.0;
-                let vault = read_vault(conn, &user_id)?;
+                let tx = conn.transaction().map_err(map_db_err)?;
+                let response = {
+                    let latest_seq = read_counters(&tx, &user_id)?.0;
+                    let vault = read_vault(&tx, &user_id)?;
 
-                let mut settings_stmt = conn
-                    .prepare(
-                        "SELECT key, value_json, updated_at_ms, version, server_seq
-                         FROM user_settings
-                         WHERE user_id = ?1
-                         ORDER BY key ASC",
-                    )
-                    .map_err(map_db_err)?;
-                let settings = settings_stmt
-                    .query_map(params![user_id], |row| {
-                        Ok(UpsertSettingResponse {
-                            applied: true,
-                            key: row.get(0)?,
-                            value_json: row.get(1)?,
-                            updated_at_ms: row.get(2)?,
-                            version: i64_to_u64(row.get(3)?),
-                            server_seq: i64_to_u64(row.get(4)?),
+                    let mut settings_stmt = tx
+                        .prepare(
+                            "SELECT key, value_json, updated_at_ms, version, server_seq
+                             FROM user_settings
+                             WHERE user_id = ?1
+                             ORDER BY key ASC",
+                        )
+                        .map_err(map_db_err)?;
+                    let settings = settings_stmt
+                        .query_map(params![user_id], |row| {
+                            Ok(UpsertSettingResponse {
+                                applied: true,
+                                key: row.get(0)?,
+                                value_json: row.get(1)?,
+                                updated_at_ms: row.get(2)?,
+                                version: i64_to_u64(row.get(3)?),
+                                server_seq: i64_to_u64(row.get(4)?),
+                            })
                         })
-                    })
-                    .map_err(map_db_err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(map_db_err)?;
+                        .map_err(map_db_err)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(map_db_err)?;
 
-                let mut threads_stmt = conn
-                    .prepare(
-                        "SELECT id, title, symbol_hint, timeframe_hint, archived_at_ms,
-                                deleted_at_ms, created_at_ms, updated_at_ms, server_seq
-                         FROM ai_threads
-                         WHERE user_id = ?1
-                         ORDER BY updated_at_ms DESC, server_seq DESC",
-                    )
-                    .map_err(map_db_err)?;
-                let ai_threads = threads_stmt
-                    .query_map(params![user_id], row_to_thread)
-                    .map_err(map_db_err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(map_db_err)?;
+                    let mut threads_stmt = tx
+                        .prepare(
+                            "SELECT id, title, symbol_hint, timeframe_hint, archived_at_ms,
+                                    deleted_at_ms, created_at_ms, updated_at_ms, server_seq
+                             FROM ai_threads
+                             WHERE user_id = ?1
+                             ORDER BY updated_at_ms DESC, server_seq DESC",
+                        )
+                        .map_err(map_db_err)?;
+                    let ai_threads = threads_stmt
+                        .query_map(params![user_id], row_to_thread)
+                        .map_err(map_db_err)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(map_db_err)?;
 
-                let mut msgs_stmt = conn
-                    .prepare(
-                        "SELECT id, thread_id, role, content, thought, calls_json,
-                                attachments_json, deleted_at_ms, created_at_ms, server_seq
-                         FROM ai_messages
-                         WHERE user_id = ?1
-                         ORDER BY created_at_ms ASC, server_seq ASC",
-                    )
-                    .map_err(map_db_err)?;
-                let ai_messages = msgs_stmt
-                    .query_map(params![user_id], row_to_message)
-                    .map_err(map_db_err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(map_db_err)?;
+                    let mut msgs_stmt = tx
+                        .prepare(
+                            "SELECT id, thread_id, role, content, thought, calls_json,
+                                    attachments_json, deleted_at_ms, created_at_ms, server_seq
+                             FROM ai_messages
+                             WHERE user_id = ?1
+                             ORDER BY created_at_ms ASC, server_seq ASC",
+                        )
+                        .map_err(map_db_err)?;
+                    let ai_messages = msgs_stmt
+                        .query_map(params![user_id], row_to_message)
+                        .map_err(map_db_err)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(map_db_err)?;
 
-                Ok(BootstrapResponse {
-                    user_id,
-                    latest_seq,
-                    vault,
-                    settings,
-                    ai_threads,
-                    ai_messages,
-                })
+                    BootstrapResponse {
+                        user_id,
+                        latest_seq,
+                        vault,
+                        settings,
+                        ai_threads,
+                        ai_messages,
+                    }
+                };
+                tx.commit().map_err(map_db_err)?;
+                Ok(response)
             })
             .await
         })
@@ -304,65 +309,70 @@ impl SyncStore for SqliteSyncStore {
         let user_id = user_id.to_string();
         Box::pin(async move {
             self.run_blocking(move |conn| {
-                let (latest_seq, min_retained_seq) = read_counters(conn, &user_id)?;
-                if since_seq < min_retained_seq {
-                    return Err(StoreError::ResyncRequired {
-                        min_retained_seq,
+                let tx = conn.transaction().map_err(map_db_err)?;
+                let response = {
+                    let (latest_seq, min_retained_seq) = read_counters(&tx, &user_id)?;
+                    if since_seq < min_retained_seq {
+                        return Err(StoreError::ResyncRequired {
+                            min_retained_seq,
+                            latest_seq,
+                        });
+                    }
+                    let effective_limit = limit.clamp(1, 500) as usize;
+                    let fetch_limit = (effective_limit + 1) as i64;
+                    let since_i64 = u64_to_i64(since_seq, "since_seq")?;
+
+                    let mut stmt = tx
+                        .prepare(
+                            "SELECT seq, entity_type, entity_id, op, origin_device_id, created_at_ms
+                             FROM sync_changelog
+                             WHERE user_id = ?1 AND seq > ?2
+                             ORDER BY seq ASC
+                             LIMIT ?3",
+                        )
+                        .map_err(map_db_err)?;
+                    let raw_rows = stmt
+                        .query_map(params![user_id, since_i64, fetch_limit], |row| {
+                            Ok((
+                                i64_to_u64(row.get(0)?),
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, String>(3)?,
+                                row.get::<_, String>(4)?,
+                                row.get::<_, i64>(5)?,
+                            ))
+                        })
+                        .map_err(map_db_err)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(map_db_err)?;
+
+                    let has_more = raw_rows.len() > effective_limit;
+                    let mut changes = Vec::with_capacity(raw_rows.len().min(effective_limit));
+                    for (seq, entity_type_s, entity_id, op_s, origin_device_id, created_at_ms) in
+                        raw_rows.into_iter().take(effective_limit)
+                    {
+                        let entity_type = parse_entity_type(&entity_type_s)?;
+                        let op = parse_sync_op(&op_s)?;
+                        let data = hydrate_change_data(&tx, &user_id, entity_type, &entity_id, op)?;
+                        changes.push(SyncChangeItem {
+                            seq,
+                            entity_type,
+                            entity_id,
+                            op,
+                            origin_device_id,
+                            created_at_ms,
+                            data,
+                        });
+                    }
+
+                    ChangesResponse {
                         latest_seq,
-                    });
-                }
-                let effective_limit = limit.clamp(1, 500) as usize;
-                let fetch_limit = (effective_limit + 1) as i64;
-                let since_i64 = u64_to_i64(since_seq, "since_seq")?;
-
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT seq, entity_type, entity_id, op, origin_device_id, created_at_ms
-                         FROM sync_changelog
-                         WHERE user_id = ?1 AND seq > ?2
-                         ORDER BY seq ASC
-                         LIMIT ?3",
-                    )
-                    .map_err(map_db_err)?;
-                let raw_rows = stmt
-                    .query_map(params![user_id, since_i64, fetch_limit], |row| {
-                        Ok((
-                            i64_to_u64(row.get(0)?),
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, i64>(5)?,
-                        ))
-                    })
-                    .map_err(map_db_err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(map_db_err)?;
-
-                let has_more = raw_rows.len() > effective_limit;
-                let mut changes = Vec::with_capacity(raw_rows.len().min(effective_limit));
-                for (seq, entity_type_s, entity_id, op_s, origin_device_id, created_at_ms) in
-                    raw_rows.into_iter().take(effective_limit)
-                {
-                    let entity_type = parse_entity_type(&entity_type_s)?;
-                    let op = parse_sync_op(&op_s)?;
-                    let data = hydrate_change_data(conn, &user_id, entity_type, &entity_id, op)?;
-                    changes.push(SyncChangeItem {
-                        seq,
-                        entity_type,
-                        entity_id,
-                        op,
-                        origin_device_id,
-                        created_at_ms,
-                        data,
-                    });
-                }
-
-                Ok(ChangesResponse {
-                    latest_seq,
-                    has_more,
-                    changes,
-                })
+                        has_more,
+                        changes,
+                    }
+                };
+                tx.commit().map_err(map_db_err)?;
+                Ok(response)
             })
             .await
         })

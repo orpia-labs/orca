@@ -300,9 +300,18 @@ impl UpstreamIntrospectVerifier {
         let user_id = body
             .pointer(&self.user_id_pointer)
             .and_then(Value::as_str)
-            .or_else(|| body.pointer("/id").and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if self.user_id_pointer == crate::config::DEFAULT_INTROSPECT_USER_ID_POINTER {
+                    body.pointer("/id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
             .ok_or_else(|| {
                 AuthError::InvalidCredentials(
                     "Upstream auth response missing user identifier".to_string(),
