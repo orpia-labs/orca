@@ -1,0 +1,23 @@
+[package]
+name = "orca-sync-server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Standalone Rust sync server for ORCA Enterprise (SQLite WAL, local media, WS broker)"
+license = "MIT"
+
+[dependencies]
+aws-lc-rs = { workspace = true, features = ["prebuilt-nasm"] }
+axum = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+orca-sync-protocol = { path = "../orca-sync-protocol" }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
