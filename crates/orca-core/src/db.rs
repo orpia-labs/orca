@@ -779,14 +779,35 @@ impl Database {
                 calls_json, attachments_json, deleted_at_ms, created_at_ms, server_seq
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(account_scope, id) DO UPDATE SET
-                thread_id = excluded.thread_id,
-                role = excluded.role,
-                content = excluded.content,
-                thought = excluded.thought,
-                calls_json = excluded.calls_json,
-                attachments_json = excluded.attachments_json,
+                thread_id = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.thread_id
+                    ELSE ai_messages.thread_id
+                END,
+                role = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.role
+                    ELSE ai_messages.role
+                END,
+                content = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.content
+                    ELSE ai_messages.content
+                END,
+                thought = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.thought
+                    ELSE ai_messages.thought
+                END,
+                calls_json = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.calls_json
+                    ELSE ai_messages.calls_json
+                END,
+                attachments_json = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.attachments_json
+                    ELSE ai_messages.attachments_json
+                END,
                 deleted_at_ms = COALESCE(ai_messages.deleted_at_ms, excluded.deleted_at_ms),
-                created_at_ms = excluded.created_at_ms,
+                created_at_ms = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.created_at_ms
+                    ELSE ai_messages.created_at_ms
+                END,
                 server_seq = MAX(ai_messages.server_seq, excluded.server_seq)",
             params![
                 msg.account_scope,
@@ -1486,10 +1507,35 @@ fn validate_sync_kv_entry(account_scope: &str, key: &str, value_json: &str) -> R
 }
 
 fn validate_setting_outbox_payload(key: &str, payload_json: &str) -> Result<(), String> {
-    if let Ok(serde_json::Value::Object(map)) =
+    const ALLOWED_WRAPPER_KEYS: [&str; 4] = ["valueJson", "updatedAtMs", "originDeviceId", "key"];
+
+    if payload_json.len() > orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES {
+        return Err(format!(
+            "Setting outbox payload exceeds maximum size of {} bytes",
+            orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES
+        ));
+    }
+
+    if let Ok(ref parsed @ serde_json::Value::Object(ref map)) =
         serde_json::from_str::<serde_json::Value>(payload_json)
     {
-        if let Some(value_json) = map.get("valueJson").and_then(serde_json::Value::as_str) {
+        if map.contains_key("valueJson") {
+            let value_json = map
+                .get("valueJson")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Setting outbox wrapper valueJson must be a string".to_string())?;
+            if map
+                .keys()
+                .any(|k| !ALLOWED_WRAPPER_KEYS.contains(&k.as_str()))
+            {
+                return Err("Setting outbox wrapper contains unexpected field".to_string());
+            }
+            if let Some(wrapper_key) = map.get("key") {
+                if wrapper_key.as_str() != Some(key) {
+                    return Err("Setting outbox wrapper key does not match entity_id".to_string());
+                }
+            }
+            scan_forbidden_secret_keys(parsed)?;
             return orca_sync_protocol::settings::validate_setting_payload(key, value_json);
         }
     }
@@ -3067,5 +3113,156 @@ mod tests {
         assert_eq!(reloaded_b.server_user_id, None);
         assert_eq!(reloaded_b.last_seq, 0);
         assert_eq!(reloaded_b.vault_version, 0);
+    }
+
+    #[test]
+    fn test_setting_outbox_wrapper_rejects_extra_secret_and_oversized_fields() {
+        let dir = TempDirGuard::new("orca-db-outbox-wrapper");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        // Valid wrapper passes.
+        let valid_wrapper = serde_json::json!({
+            "valueJson": r#"{"temperature":0.5}"#,
+            "updatedAtMs": 1234,
+            "originDeviceId": "dev-1",
+            "key": "orca_ai_agent_config_v1"
+        })
+        .to_string();
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                &valid_wrapper,
+                1000,
+            )
+            .is_ok());
+
+        // Wrapper containing sibling secret field must be rejected.
+        let secret_sibling = r#"{"valueJson":"{\"temperature\":0.5}","apiKey":"sk-secret"}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                secret_sibling,
+                1001,
+            )
+            .is_err());
+
+        // Wrapper containing unexpected non-secret sibling field must be rejected.
+        let unknown_sibling =
+            r#"{"valueJson":"{\"temperature\":0.5}","unexpected":"extra"}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                unknown_sibling,
+                1002,
+            )
+            .is_err());
+
+        // Wrapper with oversized sibling field exceeding MAX_VAULT_ENVELOPE_BYTES must be rejected.
+        let oversized_origin = "x".repeat(orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES);
+        let oversized_wrapper = serde_json::json!({
+            "valueJson": r#"{"temperature":0.5}"#,
+            "updatedAtMs": 1234,
+            "originDeviceId": oversized_origin,
+        })
+        .to_string();
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                &oversized_wrapper,
+                1003,
+            )
+            .is_err());
+
+        // Non-string valueJson must be rejected.
+        let non_string_value = r#"{"valueJson":{"temperature":0.5}}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                non_string_value,
+                1004,
+            )
+            .is_err());
+
+        assert_eq!(db.count_pending_outbox("acct:aaa").unwrap(), 1);
+    }
+
+    #[test]
+    fn test_upsert_ai_message_guards_against_stale_server_seq_and_keeps_tombstone() {
+        let dir = TempDirGuard::new("orca-db-msg-staleness");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        let newer = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-new".into(),
+            role: "assistant".into(),
+            content: "newest content".into(),
+            thought: Some("latest thought".into()),
+            calls_json: r#"[{"id":"c1"}]"#.into(),
+            attachments_json: r#"[{"mediaId":"m1"}]"#.into(),
+            deleted_at_ms: None,
+            created_at_ms: 2000,
+            server_seq: 50,
+        };
+        db.upsert_ai_message(&newer).unwrap();
+
+        // Out-of-order replay with lower server_seq must not overwrite content or reparent thread_id.
+        let stale = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-old".into(),
+            role: "user".into(),
+            content: "stale content".into(),
+            thought: None,
+            calls_json: "[]".into(),
+            attachments_json: "[]".into(),
+            deleted_at_ms: None,
+            created_at_ms: 1000,
+            server_seq: 10,
+        };
+        db.upsert_ai_message(&stale).unwrap();
+        assert_eq!(
+            db.list_ai_messages("acct:aaa", "thr-new").unwrap(),
+            vec![newer.clone()]
+        );
+        assert!(db.list_ai_messages("acct:aaa", "thr-old").unwrap().is_empty());
+
+        // Tombstone set on existing message stays sticky even against a higher server_seq replay with deleted_at_ms = None.
+        db.soft_delete_ai_message("acct:aaa", "msg-1", 6000).unwrap();
+        let resurrect_attempt = StoredAiMessage {
+            server_seq: 60,
+            content: "should stay deleted".into(),
+            deleted_at_ms: None,
+            ..newer
+        };
+        db.upsert_ai_message(&resurrect_attempt).unwrap();
+        assert!(db.list_ai_messages("acct:aaa", "thr-new").unwrap().is_empty());
+
+        let conn = db.lock_conn().unwrap();
+        let (deleted_at, seq, content): (Option<i64>, i64, String) = conn
+            .query_row(
+                "SELECT deleted_at_ms, server_seq, content FROM ai_messages WHERE account_scope = 'acct:aaa' AND id = 'msg-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(deleted_at, Some(6000));
+        assert_eq!(seq, 60);
+        assert_eq!(content, "should stay deleted");
     }
 }
