@@ -25,6 +25,8 @@ open = { workspace = true }
 pia-sdk = { workspace = true }
 tradingview-rs = { workspace = true }
 orca-econ = { path = "../orca-econ" }
+orca-sync-protocol = { path = "../orca-sync-protocol" }
+zeroize = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

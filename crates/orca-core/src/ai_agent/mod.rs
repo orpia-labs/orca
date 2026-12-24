@@ -9,8 +9,9 @@ mod tools;
 pub use self::analysis::compute_technical_analysis;
 pub use self::prompt::build_institutional_system_prompt;
 pub use self::provider::{
-    load_config_with_keyring, parse_provider_body, persist_keyring_credentials, provider_endpoint,
-    redact_secret, remote_http_origin, serialize_config_without_secret, split_thought_and_content,
+    load_config_with_keyring, load_effective_ai_config, load_effective_ai_config_with,
+    parse_provider_body, persist_keyring_credentials, provider_endpoint, redact_secret,
+    remote_http_origin, serialize_config_without_secret, split_thought_and_content,
     test_ai_connection,
 };
 pub use self::runner::run_agent_turn;
