@@ -44,6 +44,9 @@ impl OrcaApp {
             thought: None,
             calls: Vec::new(),
             timestamp_ms: Utc::now().timestamp_millis(),
+            thread_id: String::new(),
+            attachments: Vec::new(),
+            server_seq: 0,
         });
 
         let visible_charts = self.build_visible_chart_contexts();
@@ -103,7 +106,15 @@ impl OrcaApp {
         let events = self.core.event_sink();
         self.core.spawn(async move {
             run_agent_turn(
-                run_id, config, history, trimmed, turn_ctx, committee, events, cancel,
+                run_id,
+                config,
+                history,
+                trimmed,
+                Vec::new(),
+                turn_ctx,
+                committee,
+                events,
+                cancel,
             )
             .await;
         });

@@ -14,7 +14,7 @@ pub use self::provider::{
     remote_http_origin, serialize_config_without_secret, split_thought_and_content,
     test_ai_connection,
 };
-pub use self::runner::run_agent_turn;
+pub use self::runner::{build_user_content, is_vision_unsupported_error, run_agent_turn};
 pub use self::tools::ai_tool_definitions;
 
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,21 @@ pub struct AgentToolCallTrace {
     pub duration_ms: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiImageAttachment {
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for AiImageAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiImageAttachment")
+            .field("mime_type", &self.mime_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentChatMessage {
     pub id: String,
@@ -114,6 +129,12 @@ pub struct AgentChatMessage {
     pub thought: Option<String>,
     pub calls: Vec<AgentToolCallTrace>,
     pub timestamp_ms: i64,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub attachments: Vec<orca_sync_protocol::dto::ChatAttachmentDto>,
+    #[serde(default)]
+    pub server_seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1071,6 +1071,9 @@ mod tests {
                 calls: Vec::new(),
                 thought: None,
                 timestamp_ms: 1_700_000_000_000,
+                thread_id: String::new(),
+                attachments: Vec::new(),
+                server_seq: 0,
             }],
             ..AiAgentPanelState::default()
         };
@@ -1192,6 +1195,9 @@ mod tests {
                 calls: Vec::new(),
                 thought: Some(long_blob),
                 timestamp_ms: 1_700_000_000_000,
+                thread_id: String::new(),
+                attachments: Vec::new(),
+                server_seq: 0,
             }],
             ..AiAgentPanelState::default()
         };

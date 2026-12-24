@@ -4,6 +4,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::EventSink;
@@ -11,24 +13,96 @@ use crate::EventSink;
 use super::{
     provider::{redact_secret, send_provider_request, split_thought_and_content},
     tools::{ai_tool_definitions, build_institutional_system_prompt, execute_local_tool},
-    AgentProtocol, AgentToolCallTrace, AgentTurnContext, AiAgentConfig,
+    AgentProtocol, AgentToolCallTrace, AgentTurnContext, AiAgentConfig, AiImageAttachment,
 };
+
+pub fn build_user_content(
+    protocol: AgentProtocol,
+    prompt: &str,
+    attachments: &[AiImageAttachment],
+) -> Value {
+    if attachments.is_empty() {
+        return Value::String(prompt.to_string());
+    }
+
+    let mut parts = Vec::with_capacity(attachments.len() + 1);
+    match protocol {
+        AgentProtocol::Chat => {
+            parts.push(json!({ "type": "text", "text": prompt }));
+            for att in attachments {
+                let b64 = BASE64_STANDARD.encode(&att.bytes);
+                let url = format!("data:{};base64,{b64}", att.mime_type);
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": url }
+                }));
+            }
+        }
+        AgentProtocol::Responses => {
+            parts.push(json!({ "type": "input_text", "text": prompt }));
+            for att in attachments {
+                let b64 = BASE64_STANDARD.encode(&att.bytes);
+                let url = format!("data:{};base64,{b64}", att.mime_type);
+                parts.push(json!({
+                    "type": "input_image",
+                    "image_url": url
+                }));
+            }
+        }
+    }
+    Value::Array(parts)
+}
+
+pub fn is_vision_unsupported_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("multimodal") {
+        return true;
+    }
+    let mentions_media = [
+        "image_url",
+        "input_image",
+        "does not support image",
+        "doesn't support image",
+        "images are not supported",
+        "image input",
+        "vision",
+        "content type",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    let mentions_rejection = [
+        "not support",
+        "unsupported",
+        "doesn't support",
+        "does not support",
+        "invalid",
+        "unknown",
+        "only support",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    mentions_media && mentions_rejection
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn(
     run_id: u64,
     config: AiAgentConfig,
     history: Vec<(String, String)>,
     user_prompt: String,
+    attachments: Vec<AiImageAttachment>,
     mut turn_ctx: AgentTurnContext,
     committee_mode: bool,
     events: EventSink,
     cancel: Arc<AtomicBool>,
 ) {
+    let has_attachments = !attachments.is_empty();
     let outcome = run_agent_turn_inner(
         run_id,
         &config,
         history,
         &user_prompt,
+        &attachments,
         &mut turn_ctx,
         committee_mode,
         &events,
@@ -50,10 +124,15 @@ pub async fn run_agent_turn(
             });
         }
         Err(err) => {
-            events.emit(crate::CoreEvent::AiAgentFailed {
-                run_id,
-                error: redact_secret(&err, &config.api_key),
-            });
+            let redacted = redact_secret(&err, &config.api_key);
+            let error = if has_attachments && is_vision_unsupported_error(&redacted) {
+                format!(
+                    "{redacted} (Hint: selected model/provider does not appear to support vision/image attachments.)"
+                )
+            } else {
+                redacted
+            };
+            events.emit(crate::CoreEvent::AiAgentFailed { run_id, error });
         }
     }
 }
@@ -509,6 +588,7 @@ async fn run_agent_turn_inner(
     config: &AiAgentConfig,
     history: Vec<(String, String)>,
     user_prompt: &str,
+    attachments: &[AiImageAttachment],
     turn_ctx: &mut AgentTurnContext,
     committee_mode: bool,
     events: &EventSink,
@@ -525,18 +605,28 @@ async fn run_agent_turn_inner(
     let mut consecutive_tool_errors = 0usize;
     let mut soft_nudge_sent = false;
 
-    let mut chat_messages = Vec::with_capacity(history.len() + 2);
-    chat_messages.push(json!({ "role": "system", "content": system_prompt }));
-    for (role, content) in &history {
-        chat_messages.push(json!({ "role": role, "content": content }));
+    let mut chat_messages = Vec::new();
+    let mut response_input = Vec::new();
+    match config.protocol {
+        AgentProtocol::Chat => {
+            chat_messages.reserve(history.len() + 2);
+            chat_messages.push(json!({ "role": "system", "content": system_prompt }));
+            for (role, content) in &history {
+                chat_messages.push(json!({ "role": role, "content": content }));
+            }
+            let user_content = build_user_content(AgentProtocol::Chat, user_prompt, attachments);
+            chat_messages.push(json!({ "role": "user", "content": user_content }));
+        }
+        AgentProtocol::Responses => {
+            response_input.reserve(history.len() + 1);
+            for (role, content) in &history {
+                response_input.push(json!({ "role": role, "content": content }));
+            }
+            let user_content =
+                build_user_content(AgentProtocol::Responses, user_prompt, attachments);
+            response_input.push(json!({ "role": "user", "content": user_content }));
+        }
     }
-    chat_messages.push(json!({ "role": "user", "content": user_prompt }));
-
-    let mut response_input: Vec<Value> = history
-        .iter()
-        .map(|(role, content)| json!({ "role": role, "content": content }))
-        .collect();
-    response_input.push(json!({ "role": "user", "content": user_prompt }));
 
     for round in 0..=MAX_AGENT_ROUNDS {
         if cancel.load(Ordering::SeqCst) {

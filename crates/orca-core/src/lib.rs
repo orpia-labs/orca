@@ -26,6 +26,7 @@ pub mod pia;
 pub mod piascript;
 pub mod private_analytics;
 pub mod sentiment;
+pub mod sync;
 pub mod tls;
 pub mod treasury;
 pub mod updater;

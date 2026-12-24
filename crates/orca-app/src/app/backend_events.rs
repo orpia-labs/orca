@@ -502,6 +502,9 @@ impl OrcaApp {
                             thought,
                             calls,
                             timestamp_ms: Utc::now().timestamp_millis(),
+                            thread_id: String::new(),
+                            attachments: Vec::new(),
+                            server_seq: 0,
                         });
                     }
                 }
@@ -524,6 +527,9 @@ impl OrcaApp {
                             thought: None,
                             calls: Vec::new(),
                             timestamp_ms: Utc::now().timestamp_millis(),
+                            thread_id: String::new(),
+                            attachments: Vec::new(),
+                            server_seq: 0,
                         });
                     }
                 }
