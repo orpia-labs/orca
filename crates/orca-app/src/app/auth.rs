@@ -6,7 +6,10 @@ impl OrcaApp {
         if !need_ffmpeg && !need_ytdlp {
             return;
         }
-        self.push_log("INFO", "Auto-bundling LiveTV media runtime in background...");
+        self.push_log(
+            "INFO",
+            "Auto-bundling LiveTV media runtime in background...",
+        );
         let paths = self.core.paths().clone();
         let events = self.core.event_sink();
         let cancel = self.core.cancel_flag();
@@ -82,7 +85,6 @@ impl OrcaApp {
         !self.offline_preview && (self.is_startup_update_splash_active() || self.auth.is_none())
     }
 
-
     pub(super) fn cancel_google_login(&mut self) {
         if let Some(flag) = self.auth_login_cancel.take() {
             flag.store(true, Ordering::SeqCst);
@@ -152,7 +154,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn spawn_update_check(&mut self, silent: bool) {
         if self.settings_state.updater.status == UpdaterStatus::Checking || self.core.is_cancelled()
         {
@@ -216,7 +217,8 @@ impl OrcaApp {
                 &dest_dir,
                 move |downloaded, total| {
                     if !progress_cancel.load(Ordering::SeqCst) {
-                        progress_events.emit(CoreEvent::UpdateDownloadProgress { downloaded, total });
+                        progress_events
+                            .emit(CoreEvent::UpdateDownloadProgress { downloaded, total });
                     }
                 },
             )
@@ -247,7 +249,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn sync_auth_avatar(&mut self, next_url: Option<String>) {
         if self.auth_avatar_url == next_url {
             return;
@@ -258,6 +259,56 @@ impl OrcaApp {
             let tx = self.auth_avatar_tx.clone();
             self.spawn_image_fetches(vec![url], tx, |bytes| decode_circular_avatar(bytes, 88));
         }
+    }
+
+    pub(super) fn handle_sync_auth_change(
+        &mut self,
+        prev_scope: String,
+        signed_in: bool,
+        next_scope: String,
+    ) {
+        // Disconnect old callbacks even if the next session uses the same account.
+        (self.vault_ui_tx, self.vault_ui_rx) = std::sync::mpsc::channel();
+        self.settings_state.clear_vault_secrets_and_display();
+        self.settings_state.sync_base_url_draft.clear();
+
+        let sync = Arc::clone(self.core.sync());
+        self.queue_sync_settings_work(move || {
+            if signed_in && next_scope != "local" {
+                // Resolve account identity and token from the same keyring snapshot.
+                let credentials = core_auth::load_credentials()
+                    .ok()
+                    .flatten()
+                    .map(zeroize::Zeroizing::new)
+                    .and_then(|raw| {
+                        serde_json::from_str::<core_auth::StoredCredentials>(&raw).ok()
+                    });
+                if let Some(credentials) = credentials {
+                    let scope =
+                        orca_core::sync::account_scope_for_email(credentials.email.as_deref());
+                    if scope == next_scope {
+                        if let Some(token) = credentials
+                            .desktop_credential
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            sync.start_for_account(next_scope, token, credentials.base_url);
+                            return;
+                        }
+                    }
+                }
+            }
+            sync.stop_and_sign_out(&prev_scope);
+        });
+    }
+
+    pub(super) fn queue_sync_settings_work(&mut self, work: impl FnOnce() + Send + 'static) {
+        let previous = self.sync_settings_task.take();
+        self.sync_settings_task = self.core.spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let _ = tokio::task::spawn_blocking(work).await;
+        });
     }
 
     pub(super) fn poll_auth_avatar(&mut self, ctx: &egui::Context) {
@@ -275,5 +326,4 @@ impl OrcaApp {
             }
         }
     }
-
 }

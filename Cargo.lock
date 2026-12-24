@@ -3504,11 +3504,13 @@ dependencies = [
  "open",
  "orca-core",
  "orca-econ",
+ "orca-sync-protocol",
  "serde",
  "serde_json",
  "tokio",
  "uuid",
  "winresource",
+ "zeroize",
 ]
 
 [[package]]

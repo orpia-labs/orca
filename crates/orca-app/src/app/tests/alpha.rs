@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn test_ai_threads_persist_across_reopen_and_delete_tombstones() {
+    let (mut app, dir, _ctx) = test_app();
+    app.auth = Some(AuthProfile {
+        name: None,
+        email: Some("ai-thread-fixture@example.invalid".into()),
+        avatar_url: None,
+    });
+    let scope = app.current_account_scope();
+    let thread_id = app.create_ai_thread("Saved conversation").expect("create thread");
+    app.persist_ai_message(&thread_id, "user", "Remember this", None, Vec::new())
+        .expect("save message");
+
+    let paths = AppPaths::from_data_dir(dir.clone());
+    let reopened = orca_core::Database::open_isolated(&paths).expect("reopen database");
+    let threads = reopened.list_ai_threads(&scope, false).unwrap();
+    assert_eq!(threads[0].id, thread_id);
+    assert_eq!(reopened.list_ai_messages(&scope, &thread_id).unwrap()[0].content, "Remember this");
+    app.delete_ai_thread(&thread_id).expect("delete thread");
+    assert!(reopened.list_ai_threads(&scope, false).unwrap().is_empty());
+    assert!(reopened.list_pending_outbox(&scope, i64::MAX, 20).unwrap().iter().any(|item| {
+        item.entity_type == "ai_thread" && item.entity_id == thread_id && item.op == "delete"
+    }));
+    drop(reopened);
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn alpha_workspace_renders_each_integrated_panel() {
     let (mut app, dir, ctx) = test_app();
     app.active_view = ViewId::Alpha;

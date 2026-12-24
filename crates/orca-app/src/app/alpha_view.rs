@@ -586,6 +586,13 @@ impl OrcaApp {
                 ui.set_max_width(inner_w);
                 match tab {
                 SidebarTab::AiAgent => {
+                    if self.alpha_ai.loaded_scope.as_deref() != Some(self.current_account_scope().as_str()) {
+                        self.reset_ai_thread_scope();
+                        self.request_ai_threads(None, false, None);
+                    }
+                    if !self.alpha_ai.loading_thread {
+                        self.request_visible_ai_media();
+                    }
                     if self.alpha_ai.committee_mode && self.alpha_ai.latest_risk.is_none() {
                         self.refresh_committee_risk();
                     }
@@ -619,25 +626,17 @@ impl OrcaApp {
                                 self.alpha_ai.is_busy = false;
                                 self.alpha_ai.status_line = None;
                             }
-                            AiAgentPanelAction::ClearChat => {
-                                if let Some(flag) = self.alpha_ai.cancel_flag.take() {
-                                    flag.store(true, Ordering::SeqCst);
-                                }
-                                let keep_committee = self.alpha_ai.committee_mode;
-                                let keep_sentinel_cfg = self.alpha_ai.sentinel_config.clone();
-                                let keep_sentinel_alerts = self.alpha_ai.sentinel_alerts.clone();
-                                let keep_sentinel_map =
-                                    self.alpha_ai.sentinel_last_alert_ms.clone();
-                                let keep_risk = self.alpha_ai.latest_risk.clone();
-                                self.alpha_ai = AiAgentPanelState {
-                                    committee_mode: keep_committee,
-                                    sentinel_config: keep_sentinel_cfg,
-                                    sentinel_alerts: keep_sentinel_alerts,
-                                    sentinel_last_alert_ms: keep_sentinel_map,
-                                    latest_risk: keep_risk,
-                                    ..AiAgentPanelState::default()
-                                };
+                            AiAgentPanelAction::NewThread => self.request_ai_threads(None, true, None),
+                            AiAgentPanelAction::SelectThread(id) => self.request_ai_threads(Some(id), false, None),
+                            AiAgentPanelAction::DeleteThread(id) => self.request_ai_threads(None, false, Some(id)),
+                            AiAgentPanelAction::AttachChartSnapshot => self.attach_current_ai_chart(ui.ctx()),
+                            AiAgentPanelAction::AttachImagePath(path) => self.attach_ai_image(path, None),
+                            AiAgentPanelAction::RemovePendingAttachment(id) => {
+                                self.alpha_ai.pending_attachments.retain(|item| item.dto.media_id != id);
+                                self.alpha_ai.media_textures.remove(&id);
                             }
+                            AiAgentPanelAction::OpenImageLightbox(id) => self.alpha_ai.image_lightbox = Some(id),
+                            AiAgentPanelAction::CloseImageLightbox => self.alpha_ai.image_lightbox = None,
                             AiAgentPanelAction::ClearAiDrawings => {
                                 let primary_removed = self.chart_panel.clear_ai_drawings();
                                 if primary_removed > 0 {
@@ -682,7 +681,7 @@ impl OrcaApp {
                                 self.focus_alpha_symbol(sym);
                             }
                             SidebarWatchlistAction::GroupsChanged => {
-                                let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
+                                self.persist_watchlist_groups();
                             }
                         }
                     }

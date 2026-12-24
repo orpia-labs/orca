@@ -451,12 +451,13 @@ impl OrcaApp {
         });
     }
 
-    pub(super) fn persist_theme_async(&self) {
-        let db = Arc::clone(self.core.db());
-        let theme = self.theme.clone();
-        self.core.spawn_blocking(move || {
-            let _ = theme.save_to_db(&db);
-        });
+    pub(super) fn persist_theme_async(&mut self, key: &'static str) {
+        let value = match key {
+            crate::theme::THEME_STORAGE_KEY => self.theme.preference().as_str(),
+            crate::theme::DARK_SURFACE_STORAGE_KEY => self.theme.dark_surface().as_storage_str(),
+            _ => return,
+        };
+        self.persist_synced_settings([(key, serde_json::Value::from(value).to_string())]);
     }
 
     pub(super) fn spawn_candles_fetch_for(&self, symbol: String, tf: String) {
@@ -624,8 +625,7 @@ impl OrcaApp {
 
     pub(super) fn start_alpha_glyph_insertion_all(&mut self, icon_name: &str, size: Option<f32>) {
         self.chart_panel.start_glyph_insertion(icon_name, size);
-        self.alpha_split
-            .start_glyph_insertion_all(icon_name, size);
+        self.alpha_split.start_glyph_insertion_all(icon_name, size);
     }
 
     pub(super) fn set_alpha_zoom_mode_all(&mut self, active: bool) {

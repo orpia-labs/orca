@@ -84,6 +84,7 @@ impl OrcaApp {
         for event in self.core.drain_events() {
             match event {
                 CoreEvent::AuthChanged(profile) => {
+                    let prev_scope = self.current_account_scope();
                     self.core.econ().set_offline(false);
                     self.econ_desk = Default::default();
                     self.stop_alpha_replay();
@@ -99,6 +100,9 @@ impl OrcaApp {
                         .map(str::to_string);
                     let signed_in = profile.is_some();
                     self.auth = profile;
+                    self.reset_ai_thread_scope();
+                    let next_scope = self.current_account_scope();
+                    self.handle_sync_auth_change(prev_scope, signed_in, next_scope);
                     if signed_in {
                         self.sync_auth_avatar(next_avatar_url);
                         self.offline_preview = false;
@@ -495,17 +499,8 @@ impl OrcaApp {
                         self.alpha_ai.is_busy = false;
                         self.alpha_ai.status_line = None;
                         self.alpha_ai.cancel_flag = None;
-                        self.alpha_ai.messages.push(AgentChatMessage {
-                            id: format!("ai-{run_id}"),
-                            role: "assistant".to_string(),
-                            content,
-                            thought,
-                            calls,
-                            timestamp_ms: Utc::now().timestamp_millis(),
-                            thread_id: String::new(),
-                            attachments: Vec::new(),
-                            server_seq: 0,
-                        });
+                        self.alpha_ai.pending_attachments.clear();
+                        self.save_ai_reply(content, thought, calls);
                     }
                 }
                 CoreEvent::AiAgentFailed { run_id, error } => {
@@ -513,6 +508,11 @@ impl OrcaApp {
                         self.alpha_ai.is_busy = false;
                         self.alpha_ai.status_line = None;
                         self.alpha_ai.cancel_flag = None;
+                        if orca_core::ai_agent::is_vision_unsupported_error(&error) {
+                            self.alpha_ai.thread_error = Some("This model may not support images. Your message and attachments are saved; choose a vision-capable model in Settings.".into());
+                            self.alpha_ai.pending_attachments.clear();
+                            continue;
+                        }
                         let hint = if should_show_agent_settings_hint(&error) {
                             format!(
                                 "[Agent Error] {error}\nVerify Base URL, Model ID, API key, and protocol in F9 > Settings."
@@ -690,13 +690,34 @@ impl OrcaApp {
                         }
                     }
                 }
-                CoreEvent::SyncStatusChanged(_)
-                | CoreEvent::VaultStateChanged(_)
-                | CoreEvent::SyncSettingsApplied { .. }
-                | CoreEvent::AiThreadsUpdated
-                | CoreEvent::AiMediaReady { .. } => {}
+                CoreEvent::SyncStatusChanged(snapshot) => {
+                    if !self.settings_state.sync_base_url_dirty {
+                        self.settings_state.sync_base_url_draft = snapshot.sync_base_url.clone();
+                    }
+                    self.settings_state.sync_status = snapshot;
+                }
+                CoreEvent::VaultStateChanged(vault_state) => {
+                    self.settings_state.vault_entries = self
+                        .core
+                        .sync()
+                        .unlocked_vault_entries()
+                        .unwrap_or_default();
+                    self.settings_state.vault_state = vault_state;
+                }
+                CoreEvent::SyncSettingsApplied { keys } => {
+                    self.reload_allowlisted_settings_from_db(&keys);
+                }
+                CoreEvent::AiThreadsUpdated => {
+                    if self.alpha_ai.loaded_scope.is_some() && !self.alpha_ai.is_busy && !self.alpha_ai.loading_thread {
+                        self.request_ai_threads(self.alpha_ai.selected_thread.clone(), false, None);
+                    }
+                }
+                CoreEvent::AiMediaReady { media_id, path } => self.register_ai_media_ready(media_id, path),
             }
         }
+
+        self.drain_vault_ui_messages();
+        self.drain_ai_threads();
 
         if let StartupUpdateGate::Checking { started_at } = self.startup_update_gate {
             if started_at.elapsed() >= STARTUP_UPDATE_CHECK_TIMEOUT {
@@ -823,6 +844,178 @@ impl OrcaApp {
             }
             if !closed.is_empty() || !triggered.is_empty() {
                 self.sync_alpha_chart_overlays();
+            }
+        }
+    }
+
+    pub(super) fn reload_allowlisted_settings_from_db(&mut self, keys: &[String]) {
+        let keys = keys.to_vec();
+        let revisions = self.sync_setting_revisions.clone();
+        let db = Arc::clone(self.core.db());
+        let scope = self.current_account_scope();
+        let tx = self.vault_ui_tx.clone();
+        let repaint = Arc::clone(&self.repaint);
+        self.queue_sync_settings_work(move || {
+            fn load_json<T: serde::de::DeserializeOwned + Default>(db: &orca_core::Database, key: &str) -> T {
+                db.get_setting(key).ok().flatten()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default()
+            }
+
+            let has_key = |target: &str| keys.iter().any(|k| k == target);
+            let has_theme = has_key(crate::theme::THEME_STORAGE_KEY);
+            let has_surface = has_key(crate::theme::DARK_SURFACE_STORAGE_KEY);
+            let theme = (has_theme || has_surface).then(|| OrcaTheme::load_from_db(&db));
+            let projection = SyncedSettingsProjection {
+                theme_preference: theme.as_ref().filter(|_| has_theme).map(OrcaTheme::preference),
+                dark_surface: theme.as_ref().filter(|_| has_surface).map(OrcaTheme::dark_surface),
+                audio: has_key(AUDIO_CONFIG_KEY).then(|| load_json(&db, AUDIO_CONFIG_KEY)),
+                locale: has_key(NEWS_LOCALE_KEY).then(|| load_json(&db, NEWS_LOCALE_KEY)),
+                discord: has_key(DISCORD_RPC_KEY).then(|| load_json(&db, DISCORD_RPC_KEY)),
+                watchlist: has_key(crate::views::watchlist_groups::WATCHLIST_GROUPS_KEY)
+                    .then(|| WatchlistGroupsState::load_from_db(&db)),
+                ai: has_key(AI_AGENT_CONFIG_KEY).then(|| {
+                    let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                    #[cfg(not(test))]
+                    let config = orca_core::ai_agent::load_effective_ai_config(
+                        raw.as_deref(),
+                        (scope != "local").then_some(scope.as_str()),
+                    );
+                    #[cfg(test)]
+                    let config = (
+                        orca_core::ai_agent::load_effective_ai_config_with(raw.as_deref(), None, None),
+                        None,
+                    );
+                    config
+                }),
+            };
+            let _ = tx.send((scope, VaultUiMessage::SettingsReloaded(Box::new(projection), revisions)));
+            repaint();
+        });
+    }
+
+    pub(super) fn drain_vault_ui_messages(&mut self) {
+        let current_scope = self.current_account_scope();
+        while let Ok((scope, msg)) = self.vault_ui_rx.try_recv() {
+            if scope != current_scope {
+                continue;
+            }
+            match msg {
+                VaultUiMessage::SettingSaveFailed(key) => {
+                    self.push_log("WARN", format!("Could not save sync setting {key}"));
+                    if key == AI_AGENT_CONFIG_KEY {
+                        self.settings_state.ai_status =
+                            Some(("Could not save AI preferences.".into(), true));
+                    }
+                }
+                VaultUiMessage::SettingsReloaded(projection, revisions) => {
+                    let revisions_now = &self.sync_setting_revisions;
+                    let unchanged = |key: &str| revisions.get(key) == revisions_now.get(key);
+                    let preference = projection.theme_preference.filter(|_| unchanged(crate::theme::THEME_STORAGE_KEY));
+                    let surface = projection.dark_surface.filter(|_| unchanged(crate::theme::DARK_SURFACE_STORAGE_KEY));
+                    let apply_audio = unchanged(AUDIO_CONFIG_KEY);
+                    let apply_locale = unchanged(NEWS_LOCALE_KEY);
+                    let apply_discord = unchanged(DISCORD_RPC_KEY);
+                    let apply_watchlist = unchanged(crate::views::watchlist_groups::WATCHLIST_GROUPS_KEY);
+                    let apply_ai = unchanged(AI_AGENT_CONFIG_KEY);
+                    if let Some(preference) = preference {
+                        self.theme.set_preference(preference);
+                    }
+                    if let Some(surface) = surface {
+                        self.theme.set_dark_surface(surface);
+                    }
+                    if preference.is_some() || surface.is_some() {
+                        self.apply_loaded_theme();
+                    }
+                    if let Some(audio) = projection.audio.filter(|_| apply_audio) {
+                        self.settings_state.audio = audio;
+                    }
+                    if let Some(locale) = projection.locale.filter(|_| apply_locale) {
+                        self.settings_state.news_locale = locale;
+                    }
+                    if let Some(discord) = projection.discord.filter(|_| apply_discord) {
+                        self.settings_state.discord_prefs = discord;
+                    }
+                    if let Some(watchlist) = projection.watchlist.filter(|_| apply_watchlist) {
+                        self.monitor.watchlist_groups = watchlist;
+                    }
+                    if let Some((config, error)) = projection.ai.filter(|_| apply_ai) {
+                        self.settings_state.ai_config = config.clone();
+                        if !self.settings_state.ai_dirty {
+                            self.settings_state.ai_draft = config;
+                        }
+                        self.settings_state.credential_error = error;
+                    }
+                }
+                #[cfg(not(test))]
+                VaultUiMessage::LocalCredentialsSaved(result) => {
+                    let (message, is_error) = match result {
+                        Ok(()) => ("Configuration saved.", false),
+                        Err(err) => {
+                            self.settings_state.credential_error = Some(err);
+                            (
+                                "Settings saved, but the OS keyring could not save the API key.",
+                                true,
+                            )
+                        }
+                    };
+                    self.settings_state.ai_status = Some((message.to_owned(), is_error));
+                }
+                VaultUiMessage::SetupFinished(Ok(recovery_key)) => {
+                    self.settings_state.vault_busy = false;
+                    self.settings_state.vault_entries = self
+                        .core
+                        .sync()
+                        .unlocked_vault_entries()
+                        .unwrap_or_default();
+                    self.settings_state.vault_state = self.core.sync().vault_state();
+                    self.settings_state.pending_recovery_key = Some(recovery_key);
+                    self.settings_state.recovery_key_saved_ack = false;
+                    self.settings_state.vault_status_msg = Some((
+                        "Vault created. Save your one-time recovery key now.".to_string(),
+                        false,
+                    ));
+                }
+                VaultUiMessage::SetupFinished(Err(err)) => {
+                    self.settings_state.vault_busy = false;
+                    self.settings_state.vault_status_msg = Some((err, true));
+                }
+                VaultUiMessage::OpFinished {
+                    message,
+                    is_error,
+                    new_recovery_key,
+                    reloaded_ai,
+                } => {
+                    self.settings_state.vault_busy = false;
+                    self.settings_state.vault_entries = self
+                        .core
+                        .sync()
+                        .unlocked_vault_entries()
+                        .unwrap_or_default();
+                    self.settings_state.vault_state = self.core.sync().vault_state();
+                    self.settings_state.vault_status_msg = Some((message, is_error));
+                    if let Some(rk) = new_recovery_key {
+                        self.settings_state.pending_recovery_key = Some(rk);
+                        self.settings_state.recovery_key_saved_ack = false;
+                    }
+                    if let Some((cfg, cred_err)) = reloaded_ai {
+                        self.settings_state.ai_config = cfg.clone();
+                        if !self.settings_state.ai_dirty {
+                            self.settings_state.ai_draft = cfg;
+                        }
+                        self.settings_state.credential_error = cred_err;
+                    }
+                }
+                VaultUiMessage::SaveAiVaultFinished { config, status } => {
+                    self.settings_state.vault_entries = self
+                        .core
+                        .sync()
+                        .unlocked_vault_entries()
+                        .unwrap_or_default();
+                    self.settings_state.vault_state = self.core.sync().vault_state();
+                    self.settings_state.ai_config = config;
+                    self.settings_state.ai_status = Some(status);
+                }
             }
         }
     }
