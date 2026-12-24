@@ -26,6 +26,7 @@ pub mod pia;
 pub mod piascript;
 pub mod private_analytics;
 pub mod sentiment;
+pub mod sync;
 pub mod tls;
 pub mod treasury;
 pub mod updater;
@@ -144,6 +145,16 @@ pub enum CoreEvent {
         request: u64,
         event: econ::EconEvent,
     },
+    SyncStatusChanged(crate::sync::SyncStatusSnapshot),
+    VaultStateChanged(crate::sync::VaultState),
+    SyncSettingsApplied {
+        keys: Vec<String>,
+    },
+    AiThreadsUpdated,
+    AiMediaReady {
+        media_id: String,
+        path: std::path::PathBuf,
+    },
     Error(String),
 }
 
@@ -175,6 +186,11 @@ impl EventSink {
             events: Arc::new(Mutex::new(Vec::new())),
             repaint,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn new_for_test(repaint: RepaintHook) -> Self {
+        Self::new(repaint)
     }
 
     /// Enqueues a [`CoreEvent`] and notifies the UI repaint hook.
@@ -228,6 +244,7 @@ pub struct CoreServices {
     treasury: Arc<treasury::TreasuryFeed>,
     discord: Arc<discord_rpc::DiscordRpc>,
     econ: Arc<econ::EconService>,
+    sync: Arc<sync::SyncService>,
     events: EventSink,
 }
 
@@ -264,6 +281,12 @@ impl CoreServices {
         let treasury = Arc::new(treasury::TreasuryFeed::new());
         let discord = Arc::new(discord_rpc::DiscordRpc::new());
         let econ = Arc::new(econ::EconService::new(Arc::clone(&db), &paths));
+        let sync = Arc::new(sync::SyncService::new(
+            Arc::clone(&db),
+            &paths,
+            runtime_handle.clone(),
+            events.clone(),
+        ));
 
         Ok(Self {
             paths,
@@ -277,6 +300,7 @@ impl CoreServices {
             treasury,
             discord,
             econ,
+            sync,
             events,
         })
     }
@@ -378,6 +402,10 @@ impl CoreServices {
         &self.econ
     }
 
+    pub fn sync(&self) -> &Arc<sync::SyncService> {
+        &self.sync
+    }
+
     /// Drains all queued [`CoreEvent`] items in FIFO order.
     pub fn drain_events(&self) -> Vec<CoreEvent> {
         self.events.drain()
@@ -395,6 +423,7 @@ impl CoreServices {
         self.treasury.shutdown();
         self.discord.shutdown();
         self.econ.shutdown();
+        self.sync.shutdown();
 
         let runtime = {
             let mut guard = match self.runtime.lock() {

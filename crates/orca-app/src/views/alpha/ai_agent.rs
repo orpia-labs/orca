@@ -25,7 +25,14 @@ pub struct AiVisibleChartSummary {
 pub enum AiAgentPanelAction {
     SendPrompt(String),
     Stop,
-    ClearChat,
+    NewThread,
+    SelectThread(String),
+    DeleteThread(String),
+    AttachChartSnapshot,
+    AttachImagePath(std::path::PathBuf),
+    RemovePendingAttachment(String),
+    OpenImageLightbox(String),
+    CloseImageLightbox,
     ClearAiDrawings,
     OpenSettings,
     RunSentinelNow,
@@ -258,8 +265,27 @@ pub fn evaluate_sentinel_confluence(
     })
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
+pub struct PendingAiAttachment {
+    pub dto: orca_sync_protocol::dto::ChatAttachmentDto,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Default)]
 pub struct AiAgentPanelState {
+    pub pending_attachments: Vec<PendingAiAttachment>,
+    pub media_paths: HashMap<String, std::path::PathBuf>,
+    pub media_textures: HashMap<String, egui::TextureHandle>,
+    pub media_requested: HashSet<String>,
+    pub image_lightbox: Option<String>,
+    pub media_loading: usize,
+    pub threads: Vec<orca_core::db::StoredAiThread>,
+    pub selected_thread: Option<String>,
+    pub loaded_scope: Option<String>,
+    pub loading_thread: bool,
+    pub thread_request: u64,
+    pub confirm_delete: bool,
+    pub thread_error: Option<String>,
     pub messages: Vec<AgentChatMessage>,
     pub input: String,
     pub is_busy: bool,
@@ -446,6 +472,11 @@ pub fn render_ai_agent_panel(
     visible_charts: &[AiVisibleChartSummary],
 ) -> Option<AiAgentPanelAction> {
     let mut action = None;
+    if !state.is_busy && !state.loading_thread && ui.rect_contains_pointer(ui.max_rect()) {
+        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|file| file.path().to_path_buf())) {
+            action = Some(AiAgentPanelAction::AttachImagePath(path));
+        }
+    }
     let tf_display = format_tf_display(active_tf);
     let panel_w = ui.available_width().max(120.0);
     ui.set_max_width(panel_w);
@@ -497,14 +528,54 @@ pub fn render_ai_agent_panel(
             action = Some(AiAgentPanelAction::OpenSettings);
         }
 
-        if !state.messages.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(pill_btn(theme, "Clear", false)).clicked() {
-                    action = Some(AiAgentPanelAction::ClearChat);
-                }
-            });
-        }
     });
+
+    ui.horizontal_wrapped(|ui| {
+        let enabled = !state.loading_thread && !state.is_busy;
+        let subject = state.selected_thread.as_ref().and_then(|id| {
+            state.threads.iter().find(|thread| &thread.id == id)
+        }).map(|thread| thread.title.chars().take(24).collect::<String>())
+            .unwrap_or_else(|| "No conversation selected".to_owned());
+        ui.add_enabled_ui(enabled, |ui| {
+            egui::ComboBox::from_id_salt("ai-conversation-picker")
+                .selected_text(subject)
+                .width((panel_w - 18.0).clamp(100.0, 180.0))
+                .show_ui(ui, |ui| {
+                    for thread in &state.threads {
+                        let selected = state.selected_thread.as_deref() == Some(thread.id.as_str());
+                        if ui.selectable_label(selected, &thread.title).clicked() && !selected {
+                            action = Some(AiAgentPanelAction::SelectThread(thread.id.clone()));
+                        }
+                    }
+                });
+            if ui.add(pill_btn(theme, "New thread", false)).clicked() {
+                action = Some(AiAgentPanelAction::NewThread);
+            }
+            if state.selected_thread.is_some() && ui.add(pill_btn(theme, "Delete thread", false)).clicked() {
+                state.confirm_delete = true;
+            }
+        });
+    });
+    if state.confirm_delete {
+        ui.label("Delete this thread from your conversation list on all synced devices?");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Cancel").clicked() {
+                state.confirm_delete = false;
+            }
+            if ui.button("Delete thread").clicked() {
+                state.confirm_delete = false;
+                if let Some(id) = state.selected_thread.clone() {
+                    action = Some(AiAgentPanelAction::DeleteThread(id));
+                }
+            }
+        });
+    }
+    if state.loading_thread {
+        ui.label("Loading conversations…");
+    }
+    if let Some(error) = &state.thread_error {
+        ui.label(RichText::new(error).color(theme.down()));
+    }
 
     ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
@@ -701,7 +772,8 @@ pub fn render_ai_agent_panel(
     ui.painter().rect_filled(sep_rect, 0.0, theme.line_2());
     ui.add_space(4.0);
 
-    let scroll_h = (ui.available_height() - 36.0).max(40.0);
+    let attachment_space = if state.pending_attachments.is_empty() { 26.0 } else { 104.0 };
+    let scroll_h = (ui.available_height() - 36.0 - attachment_space).max(40.0);
     egui::ScrollArea::vertical()
         .id_salt("alpha_ai_sidebar_scroll")
         .max_width(panel_w)
@@ -900,6 +972,15 @@ pub fn render_ai_agent_panel(
                         for line in msg.content.lines() {
                             render_formatted_line(ui, theme, line);
                         }
+                        if !msg.attachments.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for attachment in &msg.attachments {
+                                    if image_preview_button(ui, &state.media_textures, attachment) {
+                                        action = Some(AiAgentPanelAction::OpenImageLightbox(attachment.media_id.clone()));
+                                    }
+                                }
+                            });
+                        }
                     })
                     .response;
 
@@ -934,6 +1015,28 @@ pub fn render_ai_agent_panel(
         });
 
     ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!state.is_busy && !state.loading_thread, Button::new("Attach chart snapshot")).clicked() {
+            action = Some(AiAgentPanelAction::AttachChartSnapshot);
+        }
+        ui.label(if state.media_loading > 0 { "Preparing image…" } else { "Drop an image here" });
+    });
+    if !state.pending_attachments.is_empty() {
+        egui::ScrollArea::horizontal().id_salt("ai-pending-images").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for item in &state.pending_attachments {
+                    ui.vertical(|ui| {
+                        if image_preview_button(ui, &state.media_textures, &item.dto) {
+                            action = Some(AiAgentPanelAction::OpenImageLightbox(item.dto.media_id.clone()));
+                        }
+                        if ui.add_enabled(!state.is_busy, Button::new("Remove")).clicked() {
+                            action = Some(AiAgentPanelAction::RemovePendingAttachment(item.dto.media_id.clone()));
+                        }
+                    });
+                }
+            });
+        });
+    }
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -947,8 +1050,9 @@ pub fn render_ai_agent_panel(
         } else {
             format!("Ask about {active_symbol} ({tf_display})...")
         };
+        let ready = !state.is_busy && !state.loading_thread && state.media_loading == 0;
         let resp = ui.add_enabled(
-            !state.is_busy,
+            ready,
             TextEdit::singleline(&mut state.input)
                 .desired_width(input_w)
                 .min_size(vec2(input_w, 26.0))
@@ -982,14 +1086,57 @@ pub fn render_ai_agent_panel(
             .fill(theme.accent())
             .corner_radius(CornerRadius::same(2))
             .min_size(vec2(btn_w, 26.0));
-            if (ui.add(send_btn).clicked() || enter) && !state.input.trim().is_empty() {
+            let has_prompt = !state.input.trim().is_empty();
+            if ui.add_enabled(ready && has_prompt, send_btn).clicked() || (ready && has_prompt && enter) {
                 let text = std::mem::take(&mut state.input);
                 action = Some(AiAgentPanelAction::SendPrompt(text));
             }
         }
     });
 
+    if let Some(id) = state.image_lightbox.as_deref() {
+        let close_key = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut close_button = false;
+        let viewport = ui.ctx().viewport_rect();
+        egui::Area::new(egui::Id::unique("ai-attachment-lightbox"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ui.ctx(), |ui| {
+                Frame::NONE.fill(theme.panel()).stroke(Stroke::new(1.0, theme.line()))
+                    .inner_margin(Margin::same(12)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong("Image attachment");
+                            close_button = ui.button("Close").clicked();
+                        });
+                        if let Some(tex) = state.media_textures.get(id) {
+                            let size = tex.size_vec2();
+                            let scale = (viewport.width() * 0.85 / size.x)
+                                .min(viewport.height() * 0.77 / size.y).min(1.0);
+                            ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size * scale)));
+                        } else {
+                            ui.label("Image is not available on this device yet.");
+                        }
+                    });
+            });
+        if close_key || close_button { action = Some(AiAgentPanelAction::CloseImageLightbox); }
+    }
     action
+}
+
+fn image_preview_button(
+    ui: &mut egui::Ui,
+    textures: &HashMap<String, egui::TextureHandle>,
+    attachment: &orca_sync_protocol::dto::ChatAttachmentDto,
+) -> bool {
+    let name = attachment.file_name.as_deref().unwrap_or("Image attachment");
+    if let Some(tex) = textures.get(&attachment.media_id) {
+        let size = tex.size_vec2();
+        let scale = (100.0 / size.x).min(52.0 / size.y).min(1.0);
+        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size * scale)).sense(Sense::click()))
+            .on_hover_text(name).clicked()
+    } else {
+        ui.button("View image").on_hover_text(name).clicked()
+    }
 }
 
 #[cfg(test)]
@@ -1071,6 +1218,9 @@ mod tests {
                 calls: Vec::new(),
                 thought: None,
                 timestamp_ms: 1_700_000_000_000,
+                thread_id: String::new(),
+                attachments: Vec::new(),
+                server_seq: 0,
             }],
             ..AiAgentPanelState::default()
         };
@@ -1192,6 +1342,9 @@ mod tests {
                 calls: Vec::new(),
                 thought: Some(long_blob),
                 timestamp_ms: 1_700_000_000_000,
+                thread_id: String::new(),
+                attachments: Vec::new(),
+                server_seq: 0,
             }],
             ..AiAgentPanelState::default()
         };

@@ -21,11 +21,10 @@ use egui::{
 };
 use orca_core::{
     ai_agent::{
-        compute_technical_analysis, load_config_with_keyring, persist_keyring_credentials,
-        run_agent_turn, serialize_config_without_secret, test_ai_connection, AgentChatMessage,
-        AgentTurnContext, AiChartCommand, BarSnapshot, ChartPaneContext,
+        compute_technical_analysis, load_config_with_keyring, run_agent_turn,
+        serialize_config_without_secret, test_ai_connection, AgentChatMessage, AgentTurnContext,
+        AiChartCommand, BarSnapshot, ChartPaneContext,
     },
-    ai_credentials,
     alert_delivery::{deliver_alert, AlertDeliveryConfig, AlertNotificationPayload},
     auth::{self as core_auth, AuthProfile},
     discord_rpc::DiscordPresenceUpdate,
@@ -183,6 +182,44 @@ impl Default for AlphaChartPrefs {
     }
 }
 
+#[derive(Default)]
+struct SyncedSettingsProjection {
+    theme_preference: Option<ThemePreference>,
+    dark_surface: Option<DarkSurface>,
+    audio: Option<AudioConfig>,
+    locale: Option<NewsLocalePrefs>,
+    discord: Option<DiscordRpcPrefs>,
+    watchlist: Option<WatchlistGroupsState>,
+    ai: Option<(orca_core::ai_agent::AiAgentConfig, Option<String>)>,
+}
+
+enum VaultUiMessage {
+    SettingSaveFailed(&'static str),
+    SettingsReloaded(Box<SyncedSettingsProjection>, HashMap<&'static str, u64>),
+    #[cfg(not(test))]
+    LocalCredentialsSaved(Result<(), String>),
+    SetupFinished(Result<zeroize::Zeroizing<String>, String>),
+    OpFinished {
+        message: String,
+        is_error: bool,
+        new_recovery_key: Option<zeroize::Zeroizing<String>>,
+        reloaded_ai: Option<(orca_core::ai_agent::AiAgentConfig, Option<String>)>,
+    },
+    SaveAiVaultFinished {
+        config: orca_core::ai_agent::AiAgentConfig,
+        status: (String, bool),
+    },
+}
+
+type AiThreadProjection = (Vec<orca_core::db::StoredAiThread>, Option<String>, Vec<AgentChatMessage>);
+type AiThreadResult = (u64, String, Result<AiThreadProjection, String>);
+type AiMediaResult = (u64, AiMediaUpdate);
+
+enum AiMediaUpdate {
+    Pending(Result<(crate::views::alpha::ai_agent::PendingAiAttachment, egui::ColorImage), String>),
+    Cached(String, Result<(std::path::PathBuf, egui::ColorImage), String>),
+}
+
 pub struct OrcaApp {
     pub core: Arc<CoreServices>,
     repaint: RepaintHook,
@@ -198,6 +235,8 @@ pub struct OrcaApp {
     pub auth_busy: bool,
     pub auth_error: Option<String>,
     auth_login_cancel: Option<Arc<AtomicBool>>,
+    sync_settings_task: Option<tokio::task::JoinHandle<()>>,
+    sync_setting_revisions: HashMap<&'static str, u64>,
     pub active_view: ViewId,
     pub active_symbol: String,
     pub active_tf: String,
@@ -241,6 +280,11 @@ pub struct OrcaApp {
     alpha_cvd_series: Option<SeriesId>,
     alpha_piascript: PiaScriptPanelState,
     alpha_ai: AiAgentPanelState,
+    ai_threads_tx: std::sync::mpsc::Sender<AiThreadResult>,
+    ai_threads_rx: std::sync::mpsc::Receiver<AiThreadResult>,
+    ai_media_tx: std::sync::mpsc::Sender<AiMediaResult>,
+    ai_media_rx: std::sync::mpsc::Receiver<AiMediaResult>,
+    ai_media_epoch: u64,
     alpha_screener: ScreenerFilter,
     alpha_drawing_toolbar: DrawingToolbar,
     alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState,
@@ -268,6 +312,9 @@ pub struct OrcaApp {
     detached_charts: Vec<DetachedChartWindow>,
     detached_chart_seq: u64,
     settings_state: SettingsViewState,
+    theme_needs_egui_sync: bool,
+    vault_ui_tx: std::sync::mpsc::Sender<(String, VaultUiMessage)>,
+    vault_ui_rx: std::sync::mpsc::Receiver<(String, VaultUiMessage)>,
     heatmap_view: HeatmapViewState,
     macro_desk: MacroDeskState,
     econ_desk: crate::views::econ::EconDeskState,
@@ -445,20 +492,25 @@ impl OrcaApp {
             .flatten()
             .and_then(|s| serde_json::from_str::<DiscordRpcPrefs>(&s).ok())
             .unwrap_or_default();
-        let settings_state = SettingsViewState {
-            ai_draft: ai_config.clone(),
-            ai_config,
-            credential_error,
-            audio,
-            news_locale,
-            discord_prefs,
-            alert_delivery,
-            ..SettingsViewState::default()
-        };
+        let mut settings_state = SettingsViewState::default();
+        settings_state.ai_draft = ai_config.clone();
+        settings_state.ai_config = ai_config;
+        settings_state.credential_error = credential_error;
+        settings_state.audio = audio;
+        settings_state.news_locale = news_locale;
+        settings_state.discord_prefs = discord_prefs;
+        settings_state.alert_delivery = alert_delivery;
+        settings_state.sync_status = core.sync().status();
+        settings_state.sync_base_url_draft = settings_state.sync_status.sync_base_url.clone();
+        settings_state.vault_state = core.sync().vault_state();
+        settings_state.vault_entries = core.sync().unlocked_vault_entries().unwrap_or_default();
 
         chart_panel.apply_view_layout(&primary_layout_template, false);
 
         let (map_tile_tx, map_tile_rx) = std::sync::mpsc::channel();
+        let (vault_ui_tx, vault_ui_rx) = std::sync::mpsc::channel();
+        let (ai_threads_tx, ai_threads_rx) = std::sync::mpsc::channel();
+        let (ai_media_tx, ai_media_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             core,
             repaint,
@@ -472,6 +524,8 @@ impl OrcaApp {
             auth_busy: false,
             auth_error: None,
             auth_login_cancel: None,
+            sync_settings_task: None,
+            sync_setting_revisions: HashMap::new(),
             active_view: ViewId::Monitor,
             active_symbol: initial_symbol,
             active_tf: initial_tf,
@@ -515,6 +569,11 @@ impl OrcaApp {
             alpha_cvd_series: None,
             alpha_piascript: PiaScriptPanelState::default(),
             alpha_ai: AiAgentPanelState::default(),
+            ai_threads_tx,
+            ai_threads_rx,
+            ai_media_tx,
+            ai_media_rx,
+            ai_media_epoch: 0,
             alpha_screener: ScreenerFilter::default(),
             alpha_drawing_toolbar: build_alpha_drawing_toolbar(),
             alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState::default(),
@@ -542,6 +601,9 @@ impl OrcaApp {
             detached_charts: Vec::new(),
             detached_chart_seq: 0,
             settings_state,
+            theme_needs_egui_sync: false,
+            vault_ui_tx,
+            vault_ui_rx,
             heatmap_view: HeatmapViewState::default(),
             macro_desk: MacroDeskState::default(),
             econ_desk: Default::default(),
@@ -673,7 +735,32 @@ impl OrcaApp {
         eprintln!("[ORCA WARN] {msg}");
     }
 
-    pub(super) fn apply_theme_and_persist(&mut self, ctx: &egui::Context) {
+    pub(super) fn current_account_scope(&self) -> String {
+        orca_core::sync::account_scope_for_email(
+            self.auth.as_ref().and_then(|p| p.email.as_deref()),
+        )
+    }
+
+    pub(super) fn apply_loaded_theme(&mut self) {
+        self.chart_panel.set_theme(&self.theme);
+        if self.alpha_show_cvd {
+            self.sync_alpha_cvd_study();
+        }
+        self.alpha_split.apply_theme(&self.theme);
+        for win in &mut self.detached_charts {
+            win.chart_panel.set_theme(&self.theme);
+        }
+        self.theme_needs_egui_sync = true;
+    }
+
+    pub(super) fn sync_theme_if_needed(&mut self, ctx: &egui::Context) {
+        if self.theme_needs_egui_sync {
+            self.theme_needs_egui_sync = false;
+            sync_theme_to_egui(ctx, &self.theme);
+        }
+    }
+
+    pub(super) fn apply_theme_and_persist(&mut self, ctx: &egui::Context, key: &'static str) {
         sync_theme_to_egui(ctx, &self.theme);
         self.chart_panel.set_theme(&self.theme);
         if self.alpha_show_cvd {
@@ -683,13 +770,15 @@ impl OrcaApp {
         for win in &mut self.detached_charts {
             win.chart_panel.set_theme(&self.theme);
         }
-        self.persist_theme_async();
+        self.persist_theme_async(key);
     }
 }
 
 impl eframe::App for OrcaApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_backend();
+        self.drain_ai_media(ctx);
+        self.sync_theme_if_needed(ctx);
         self.poll_f1_feeds();
         self.poll_global_map_feeds();
         self.poll_alpha_footprint();
@@ -712,6 +801,7 @@ impl eframe::App for OrcaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_backend();
+        self.sync_theme_if_needed(&ctx);
         self.poll_f1_feeds();
         self.poll_global_map_feeds();
         self.poll_alpha_footprint();

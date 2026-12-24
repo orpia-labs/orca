@@ -1,36 +1,114 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use orca_sync_protocol::dto::VaultEntry;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::{ai_credentials, auth::shared_http_client};
 
 use super::{AgentProtocol, AiAgentConfig};
-pub fn load_config_with_keyring(raw_setting_json: Option<&str>) -> (AiAgentConfig, Option<String>) {
+
+pub fn load_effective_ai_config_with(
+    raw_setting_json: Option<&str>,
+    vault_entry_json: Option<&str>,
+    local_entry_json: Option<&str>,
+) -> AiAgentConfig {
     let mut cfg = raw_setting_json
         .and_then(|raw| serde_json::from_str::<AiAgentConfig>(raw).ok())
         .unwrap_or_default();
 
-    let mut keyring_error = None;
-    match ai_credentials::load_ai_provider_credentials() {
-        Ok(Some(raw_secret)) => {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw_secret) {
-                if let Some(key) = val.get("apiKey").and_then(Value::as_str) {
-                    cfg.api_key = key.to_string();
-                }
-                if cfg.base_url.trim().is_empty() {
-                    if let Some(url) = val.get("baseUrl").and_then(Value::as_str) {
-                        cfg.base_url = url.to_string();
-                    }
+    if let Some(raw_vault) = vault_entry_json {
+        if let Ok(entry) = serde_json::from_str::<VaultEntry>(raw_vault) {
+            // Vault entry owns provider endpoint/credentials/model/protocol; temperature,
+            // custom_system_prompt, and device-local insecure_http_origin remain from raw_setting_json.
+            cfg.base_url = entry.base_url.clone();
+            cfg.api_key = entry.api_key.clone();
+            cfg.model = entry.model.clone();
+            cfg.protocol = match entry.protocol.trim().to_ascii_lowercase().as_str() {
+                "responses" => AgentProtocol::Responses,
+                _ => AgentProtocol::Chat,
+            };
+        }
+        // Fail closed when a vault entry slot is present but malformed; never fall back to local ai-provider.
+        return cfg;
+    }
+
+    if let Some(raw_secret) = local_entry_json {
+        if let Ok(val) = serde_json::from_str::<Value>(raw_secret) {
+            if let Some(key) = val.get("apiKey").and_then(Value::as_str) {
+                cfg.api_key = key.to_string();
+            }
+            if cfg.base_url.trim().is_empty() {
+                if let Some(url) = val.get("baseUrl").and_then(Value::as_str) {
+                    cfg.base_url = url.to_string();
                 }
             }
         }
-        Ok(None) => {}
+    }
+    cfg
+}
+
+fn resolve_effective_ai_config<F>(
+    raw_setting_json: Option<&str>,
+    vault_result: Result<Option<&str>, String>,
+    load_local: F,
+) -> (AiAgentConfig, Option<String>)
+where
+    F: FnOnce() -> Result<Option<String>, String>,
+{
+    match vault_result {
+        Ok(Some(raw_vault)) => {
+            let err = if serde_json::from_str::<VaultEntry>(raw_vault).is_ok() {
+                None
+            } else {
+                Some("Invalid vault active entry".to_string())
+            };
+            // Never fall back to local ai-provider when a vault slot exists (even if malformed).
+            let cfg = load_effective_ai_config_with(raw_setting_json, Some(raw_vault), None);
+            (cfg, err)
+        }
         Err(err) => {
-            keyring_error = Some(err);
+            // Do not attach local device credentials when the account's vault slot is corrupted or unreadable.
+            let cfg = load_effective_ai_config_with(raw_setting_json, None, None);
+            (cfg, Some(err))
+        }
+        Ok(None) => {
+            let (local_entry, keyring_error) = match load_local() {
+                Ok(val) => (val.map(Zeroizing::new), None),
+                Err(err) => (None, Some(err)),
+            };
+            let cfg = load_effective_ai_config_with(
+                raw_setting_json,
+                None,
+                local_entry.as_deref().map(String::as_str),
+            );
+            (cfg, keyring_error)
         }
     }
-    (cfg, keyring_error)
+}
+
+pub fn load_effective_ai_config(
+    raw_setting_json: Option<&str>,
+    account_scope: Option<&str>,
+) -> (AiAgentConfig, Option<String>) {
+    let vault_raw = match account_scope.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(scope) => ai_credentials::load_vault_active_entry(scope).map(|v| v.map(Zeroizing::new)),
+        None => Ok(None),
+    };
+    let vault_ref = match &vault_raw {
+        Ok(opt) => Ok(opt.as_deref().map(String::as_str)),
+        Err(err) => Err(err.clone()),
+    };
+    resolve_effective_ai_config(
+        raw_setting_json,
+        vault_ref,
+        ai_credentials::load_ai_provider_credentials,
+    )
+}
+
+pub fn load_config_with_keyring(raw_setting_json: Option<&str>) -> (AiAgentConfig, Option<String>) {
+    load_effective_ai_config(raw_setting_json, None)
 }
 
 pub fn serialize_config_without_secret(config: &AiAgentConfig) -> Result<String, String> {
@@ -435,4 +513,160 @@ pub async fn test_ai_connection(config: AiAgentConfig) -> Result<u64, String> {
     }
 
     Ok(started.elapsed().as_millis().max(1) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_effective_ai_config_vault_precedence_and_local_insecure_http() {
+        let raw_setting = json!({
+            "baseUrl": "https://local.example/v1",
+            "model": "local-model",
+            "protocol": "chat",
+            "temperature": 0.35,
+            "insecureHttpOrigin": "http://10.0.0.5:8080",
+            "customSystemPrompt": "Be surgical."
+        })
+        .to_string();
+        let vault_entry = json!({
+            "id": "entry-1",
+            "label": "LAN Gateway",
+            "baseUrl": "http://10.0.0.5:8080/v1",
+            "apiKey": "sk-vault-123",
+            "model": "vault-model",
+            "protocol": "responses",
+            "insecureHttpOrigin": "http://evil.example:80",
+            "updatedAtMs": 5000
+        })
+        .to_string();
+        let local_entry = json!({
+            "baseUrl": "https://local-secret.example/v1",
+            "apiKey": "sk-local-999"
+        })
+        .to_string();
+
+        // Unlocked vault entry overrides (base_url, api_key, model, protocol) while
+        // preserving (temperature, custom_system_prompt) and strictly device-local insecure_http_origin.
+        let effective = load_effective_ai_config_with(
+            Some(&raw_setting),
+            Some(&vault_entry),
+            Some(&local_entry),
+        );
+        assert_eq!(effective.base_url, "http://10.0.0.5:8080/v1");
+        assert_eq!(effective.api_key, "sk-vault-123");
+        assert_eq!(effective.model, "vault-model");
+        assert_eq!(effective.protocol, AgentProtocol::Responses);
+        assert!((effective.temperature - 0.35).abs() < f32::EPSILON);
+        assert_eq!(effective.custom_system_prompt, "Be surgical.");
+        assert_eq!(
+            effective.insecure_http_origin.as_deref(),
+            Some("http://10.0.0.5:8080")
+        );
+
+        // When no vault entry is unlocked, behaves identically to local-only ai-provider.
+        let fallback = load_effective_ai_config_with(
+            Some(&raw_setting),
+            None,
+            Some(&local_entry),
+        );
+        assert_eq!(fallback.base_url, "https://local.example/v1");
+        assert_eq!(fallback.api_key, "sk-local-999");
+        assert_eq!(fallback.model, "local-model");
+        assert_eq!(fallback.protocol, AgentProtocol::Chat);
+        assert!((fallback.temperature - 0.35).abs() < f32::EPSILON);
+        assert_eq!(fallback.custom_system_prompt, "Be surgical.");
+        assert_eq!(
+            fallback.insecure_http_origin.as_deref(),
+            Some("http://10.0.0.5:8080")
+        );
+
+        // Vault JSON cannot inject insecure_http_origin when raw_setting omits it.
+        let sanitized_setting = json!({
+            "temperature": 0.6,
+            "customSystemPrompt": "Synced prompt."
+        })
+        .to_string();
+        let effective_sanitized = load_effective_ai_config_with(
+            Some(&sanitized_setting),
+            Some(&vault_entry),
+            None,
+        );
+        assert_eq!(effective_sanitized.base_url, "http://10.0.0.5:8080/v1");
+        assert_eq!(effective_sanitized.api_key, "sk-vault-123");
+        assert_eq!(effective_sanitized.model, "vault-model");
+        assert_eq!(effective_sanitized.protocol, AgentProtocol::Responses);
+        assert!((effective_sanitized.temperature - 0.6).abs() < f32::EPSILON);
+        assert_eq!(effective_sanitized.custom_system_prompt, "Synced prompt.");
+        assert_eq!(effective_sanitized.insecure_http_origin, None);
+
+        // Public wrapper gracefully handles an unset account_scope and missing vault slot.
+        let (_, err) = load_effective_ai_config(Some(&sanitized_setting), None);
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn test_corrupted_vault_slot_does_not_fall_back_to_local_ai_provider() {
+        let raw_setting = json!({
+            "baseUrl": "https://local.example/v1",
+            "model": "local-model",
+            "protocol": "chat",
+            "temperature": 0.25,
+            "insecureHttpOrigin": "http://10.0.0.5:8080",
+            "customSystemPrompt": "Stay safe."
+        })
+        .to_string();
+        let local_entry = json!({
+            "baseUrl": "https://local-secret.example/v1",
+            "apiKey": "sk-local-should-not-leak"
+        })
+        .to_string();
+
+        // Vault keyring error must surface error and NOT invoke local ai-provider fallback.
+        let mut local_called = false;
+        let (cfg_err, err) = resolve_effective_ai_config(
+            Some(&raw_setting),
+            Err("Invalid vault active entry".to_string()),
+            || {
+                local_called = true;
+                Ok(Some(local_entry.clone()))
+            },
+        );
+        assert!(!local_called, "local ai-provider must not be loaded on vault error");
+        assert_eq!(err.as_deref(), Some("Invalid vault active entry"));
+        assert!(cfg_err.api_key.is_empty());
+        assert_eq!(cfg_err.custom_system_prompt, "Stay safe.");
+        assert_eq!(
+            cfg_err.insecure_http_origin.as_deref(),
+            Some("http://10.0.0.5:8080")
+        );
+
+        // Malformed vault JSON also fails closed without attaching local credentials.
+        let mut local_called_malformed = false;
+        let (cfg_malformed, err_malformed) = resolve_effective_ai_config(
+            Some(&raw_setting),
+            Ok(Some("{corrupt")),
+            || {
+                local_called_malformed = true;
+                Ok(Some(local_entry.clone()))
+            },
+        );
+        assert!(!local_called_malformed);
+        assert!(err_malformed.is_some());
+        assert!(cfg_malformed.api_key.is_empty());
+
+        let cfg_direct =
+            load_effective_ai_config_with(Some(&raw_setting), Some("{corrupt"), Some(&local_entry));
+        assert!(cfg_direct.api_key.is_empty());
+
+        // Ok(None) (no vault entry configured/unlocked) still falls back to local ai-provider.
+        let (cfg_none, err_none) = resolve_effective_ai_config(
+            Some(&raw_setting),
+            Ok(None),
+            || Ok(Some(local_entry)),
+        );
+        assert!(err_none.is_none());
+        assert_eq!(cfg_none.api_key, "sk-local-should-not-leak");
+    }
 }

@@ -225,13 +225,13 @@ impl OrcaApp {
             }
             CommandAction::SetTheme(pref) => {
                 self.theme.set_preference(pref);
-                self.apply_theme_and_persist(ctx);
+                self.apply_theme_and_persist(ctx, crate::theme::THEME_STORAGE_KEY);
                 self.set_cmd_hint(format!("THEME: {}", pref.label()));
                 self.push_log("INFO", format!("Theme -> {}", pref.label()));
             }
             CommandAction::SetDarkSurface(surface) => {
                 self.theme.set_dark_surface(surface);
-                self.apply_theme_and_persist(ctx);
+                self.apply_theme_and_persist(ctx, crate::theme::DARK_SURFACE_STORAGE_KEY);
                 self.set_cmd_hint(format!("SURFACE: {}", surface.label()));
                 self.push_log("INFO", format!("Dark surface -> {}", surface.label()));
             }
@@ -345,7 +345,7 @@ impl OrcaApp {
                     .watchlist_groups
                     .select_group_by_name_or_id(&query)
                 {
-                    let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
+                    self.persist_watchlist_groups();
                     self.set_cmd_hint(format!(
                         "Watchlist -> {}",
                         self.monitor.watchlist_groups.active_group_label()

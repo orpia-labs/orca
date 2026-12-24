@@ -1,11 +1,358 @@
 use super::*;
+use orca_core::db::{StoredAiAttachment, StoredAiMessage, StoredAiThread};
+use orca_core::sync::SyncService;
+
+fn read_ai_image(path: &std::path::Path, cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !path.is_file() { return Err("Choose an image file.".into()); }
+    let file = std::fs::File::open(path).map_err(|_| "Could not open the image file.")?;
+    let mut bytes = Vec::new();
+    file.take(cap + 1).read_to_end(&mut bytes).map_err(|_| "Could not read the image file.")?;
+    if bytes.len() as u64 > cap { return Err("The image exceeds the file size limit.".into()); }
+    Ok(bytes)
+}
+
+fn decode_ai_preview(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    let mut reader = reader.with_guessed_format().map_err(|_| "Unknown image format.")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1920);
+    limits.max_image_height = Some(1920);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().map_err(|_| "Could not decode the image.")?.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+fn store_ai_thread(sync: &SyncService, scope: String, title: &str) -> Result<String, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now().timestamp_millis();
+    store_ai_thread_with_id(sync, scope, &id, title, now)?;
+    Ok(id)
+}
+
+fn store_ai_thread_with_id(sync: &SyncService, scope: String, id: &str, title: &str, now: i64) -> Result<(), String> {
+    sync.try_save_local_thread_and_enqueue(&StoredAiThread {
+        account_scope: scope,
+        id: id.to_owned(),
+        title: title.chars().take(80).collect(),
+        symbol_hint: None,
+        timeframe_hint: None,
+        archived_at_ms: None,
+        deleted_at_ms: None,
+        created_at_ms: now,
+        updated_at_ms: now,
+        server_seq: 0,
+    })
+}
+
+fn store_ai_message(
+    sync: &SyncService,
+    scope: String,
+    message: &AgentChatMessage,
+    media: Vec<(StoredAiAttachment, Vec<u8>)>,
+) -> Result<(), String> {
+    sync.try_save_local_message_with_media_and_enqueue(&StoredAiMessage {
+        account_scope: scope,
+        id: message.id.clone(),
+        thread_id: message.thread_id.clone(),
+        role: message.role.clone(),
+        content: message.content.clone(),
+        thought: message.thought.clone(),
+        calls_json: serde_json::to_string(&message.calls).map_err(|_| "Could not save tool calls")?,
+        attachments_json: serde_json::to_string(&message.attachments).map_err(|_| "Could not save attachments")?,
+        deleted_at_ms: None,
+        created_at_ms: message.timestamp_ms,
+        server_seq: 0,
+    }, media)
+}
 
 impl OrcaApp {
-    pub(super) fn start_ai_agent_run(&mut self, prompt: String) {
-        let trimmed = prompt.trim().to_string();
-        if trimmed.is_empty() {
+    #[cfg(test)]
+    pub(super) fn create_ai_thread(&self, title: &str) -> Result<String, String> {
+        store_ai_thread(self.core.sync(), self.current_account_scope(), title)
+    }
+
+    #[cfg(test)]
+    pub(super) fn persist_ai_message(
+        &self,
+        thread: &str,
+        role: &str,
+        content: &str,
+        thought: Option<String>,
+        calls: Vec<orca_core::ai_agent::AgentToolCallTrace>,
+    ) -> Result<(), String> {
+        store_ai_message(self.core.sync(), self.current_account_scope(), &AgentChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            thread_id: thread.into(),
+            role: role.into(),
+            content: content.into(),
+            thought,
+            calls,
+            attachments: Vec::new(),
+            timestamp_ms: Utc::now().timestamp_millis(),
+            server_seq: 0,
+        }, Vec::new())
+    }
+
+    #[cfg(test)]
+    pub(super) fn delete_ai_thread(&self, thread: &str) -> Result<(), String> {
+        self.core.sync().try_delete_local_thread_and_enqueue(&self.current_account_scope(), thread)
+    }
+
+    pub(super) fn reset_ai_thread_scope(&mut self) {
+        self.ai_media_epoch = self.ai_media_epoch.wrapping_add(1);
+        self.alpha_ai.pending_attachments.clear();
+        self.alpha_ai.media_paths.clear();
+        self.alpha_ai.media_textures.clear();
+        self.alpha_ai.media_requested.clear();
+        self.alpha_ai.image_lightbox = None;
+        self.alpha_ai.media_loading = 0;
+        if let Some(cancel) = self.alpha_ai.cancel_flag.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.alpha_ai.active_run_id = self.alpha_ai.active_run_id.wrapping_add(1);
+        self.alpha_ai.thread_request = self.alpha_ai.thread_request.wrapping_add(1);
+        self.alpha_ai.loaded_scope = None;
+        self.alpha_ai.selected_thread = None;
+        self.alpha_ai.threads.clear();
+        self.alpha_ai.messages.clear();
+        self.alpha_ai.expanded_traces.clear();
+        self.alpha_ai.input.clear();
+        self.alpha_ai.is_busy = false;
+        self.alpha_ai.loading_thread = false;
+        self.alpha_ai.status_line = None;
+        self.alpha_ai.thread_error = None;
+        self.alpha_ai.confirm_delete = false;
+    }
+
+    pub(super) fn request_ai_threads(&mut self, requested: Option<String>, create: bool, delete: Option<String>) {
+        let scope = self.current_account_scope();
+        self.alpha_ai.loaded_scope = Some(scope.clone());
+        self.alpha_ai.thread_request = self.alpha_ai.thread_request.wrapping_add(1);
+        let request = self.alpha_ai.thread_request;
+        self.alpha_ai.loading_thread = true;
+        self.alpha_ai.thread_error = None;
+        let sync = Arc::clone(self.core.sync());
+        let db = Arc::clone(self.core.db());
+        let tx = self.ai_threads_tx.clone();
+        let repaint = Arc::clone(&self.repaint);
+        self.queue_sync_settings_work(move || {
+            let result = (|| {
+                if let Some(id) = delete {
+                    sync.try_delete_local_thread_and_enqueue(&scope, &id)?;
+                }
+                let requested = if create {
+                    Some(store_ai_thread(&sync, scope.clone(), "New conversation")?)
+                } else {
+                    requested
+                };
+                let threads = db.list_ai_threads(&scope, false)?;
+                let selected = requested.filter(|id| threads.iter().any(|thread| &thread.id == id))
+                    .or_else(|| threads.first().map(|thread| thread.id.clone()));
+                let messages = match &selected {
+                    Some(id) => db.list_ai_messages(&scope, id)?.into_iter().map(|row| AgentChatMessage {
+                        id: row.id,
+                        role: row.role,
+                        content: row.content,
+                        thought: row.thought,
+                        calls: serde_json::from_str(&row.calls_json).unwrap_or_default(),
+                        timestamp_ms: row.created_at_ms,
+                        thread_id: row.thread_id,
+                        attachments: serde_json::from_str(&row.attachments_json).unwrap_or_default(),
+                        server_seq: row.server_seq.max(0) as u64,
+                    }).collect(),
+                    None => Vec::new(),
+                };
+                Ok((threads, selected, messages))
+            })();
+            let _ = tx.send((request, scope, result));
+            repaint();
+        });
+    }
+
+    pub(super) fn drain_ai_threads(&mut self) {
+        while let Ok((request, scope, result)) = self.ai_threads_rx.try_recv() {
+            if request != self.alpha_ai.thread_request || scope != self.current_account_scope() {
+                continue;
+            }
+            self.alpha_ai.loading_thread = false;
+            match result {
+                Ok((threads, selected, messages)) => {
+                    self.alpha_ai.threads = threads;
+                    if !self.alpha_ai.is_busy {
+                        self.alpha_ai.selected_thread = selected;
+                        self.alpha_ai.messages = messages;
+                    }
+                }
+                Err(_) => self.alpha_ai.thread_error = Some("Could not load conversations. Reopen the panel to retry.".into()),
+            }
+        }
+    }
+
+    pub(super) fn attach_ai_image(
+        &mut self,
+        path: std::path::PathBuf,
+        chart_meta: Option<orca_sync_protocol::dto::ChartSnapshotMeta>,
+    ) {
+        let temporary = chart_meta.is_some();
+        if self.alpha_ai.pending_attachments.len() + self.alpha_ai.media_loading >= 4 {
+            self.alpha_ai.thread_error = Some("A message can have up to four images.".into());
+            if temporary { self.core.spawn_blocking(move || { let _ = std::fs::remove_file(path); }); }
             return;
         }
+        self.alpha_ai.media_loading += 1;
+        let epoch = self.ai_media_epoch;
+        let tx = self.ai_media_tx.clone();
+        let repaint = Arc::clone(&self.repaint);
+        self.core.spawn_blocking(move || {
+            let result = (|| {
+                let raw = read_ai_image(&path, 32 * 1024 * 1024)?;
+                let image = orca_core::sync::media::normalize_image_bytes(&raw)?;
+                let preview = decode_ai_preview(&image.bytes)?;
+                let dto = orca_sync_protocol::dto::ChatAttachmentDto {
+                    media_id: uuid::Uuid::new_v4().to_string(),
+                    mime_type: image.mime_type,
+                    width: Some(image.width),
+                    height: Some(image.height),
+                    size_bytes: image.bytes.len() as u64,
+                    file_name: path.file_name().and_then(|name| name.to_str()).map(str::to_owned),
+                    chart_meta,
+                };
+                Ok((crate::views::alpha::ai_agent::PendingAiAttachment { dto, bytes: image.bytes }, preview))
+            })();
+            if temporary { let _ = std::fs::remove_file(path); }
+            let _ = tx.send((epoch, AiMediaUpdate::Pending(result)));
+            repaint();
+        });
+    }
+
+    pub(super) fn attach_current_ai_chart(&mut self, ctx: &egui::Context) {
+        let slot = self.alpha_split.effective_active_slot();
+        let (chart, symbol, timeframe) = if slot == 0 {
+            (&self.chart_panel, &self.active_symbol, &self.active_tf)
+        } else if let Some(slot) = self.alpha_split.secondary_slots.get(slot - 1) {
+            (&slot.chart, &slot.symbol, &slot.timeframe)
+        } else {
+            return;
+        };
+        let meta = orca_sync_protocol::dto::ChartSnapshotMeta {
+            symbol: Some(symbol.clone()),
+            timeframe: Some(timeframe.clone()),
+            chart_type: Some(OrcaChartPanel::chart_type_name(chart.chart_type()).into()),
+            indicators: chart.removable_studies(&[]).into_iter().map(|(_, name, _)| name).collect(),
+            captured_at_ms: Utc::now().timestamp_millis(),
+        };
+        let dir = self.core.paths().app_data_dir().join("ai-snapshots");
+        match chart.export_snapshot_png(ctx, &dir) {
+            Ok(path) => self.attach_ai_image(path, Some(meta)),
+            Err(_) => self.alpha_ai.thread_error = Some("Could not capture the active chart.".into()),
+        }
+    }
+
+    pub(super) fn request_visible_ai_media(&mut self) {
+        if self.alpha_ai.media_requested.len() >= 32 { return; }
+        let scope = self.current_account_scope();
+        if scope != "local" && self.core.sync().active_account_scope() != scope { return; }
+        let Some(id) = self.alpha_ai.messages.iter().rev().flat_map(|msg| &msg.attachments)
+            .find(|item| !self.alpha_ai.media_requested.contains(&item.media_id) && !self.alpha_ai.media_textures.contains_key(&item.media_id))
+            .map(|item| item.media_id.clone()) else { return; };
+        self.alpha_ai.media_requested.insert(id.clone());
+        let sync = Arc::clone(self.core.sync());
+        let tx = self.ai_media_tx.clone();
+        let epoch = self.ai_media_epoch;
+        let repaint = Arc::clone(&self.repaint);
+        self.core.spawn(async move {
+            let result = match sync.fetch_media_to_cache(&scope, &id).await {
+                Ok(path) => tokio::task::spawn_blocking(move || {
+                    let bytes = read_ai_image(&path, orca_sync_protocol::MAX_MEDIA_BYTES as u64)?;
+                    Ok((path, decode_ai_preview(&bytes)?))
+                }).await.unwrap_or_else(|_| Err("Could not prepare image preview.".into())),
+                Err(_) => Err("Attachment is not available on this device yet.".into()),
+            };
+            let _ = tx.send((epoch, AiMediaUpdate::Cached(id, result)));
+            repaint();
+        });
+    }
+
+    pub(super) fn register_ai_media_ready(&mut self, media_id: String, path: std::path::PathBuf) {
+        // The scoped fetch result installs the path. An unscoped core event must not
+        // be allowed to attach another account's cache path to an open conversation.
+        let scope = self.current_account_scope();
+        let belongs_to_current_thread = self.alpha_ai.messages.iter().any(|message| {
+            message.attachments.iter().any(|item| item.media_id == media_id)
+        });
+        if !belongs_to_current_thread || !self.alpha_ai.media_requested.contains(&media_id) {
+            return;
+        }
+        let db = Arc::clone(self.core.db());
+        let message_ids: Vec<_> = self.alpha_ai.messages.iter().filter(|message| {
+            message.attachments.iter().any(|item| item.media_id == media_id)
+        }).map(|message| message.id.clone()).collect();
+        let epoch = self.ai_media_epoch;
+        let tx = self.ai_media_tx.clone();
+        let repaint = Arc::clone(&self.repaint);
+        self.core.spawn_blocking(move || {
+            let cached = message_ids.iter().any(|id| {
+                db.list_ai_attachments_for_message(&scope, id).is_ok_and(|items| {
+                    items.iter().any(|item| item.media_id == media_id && item.local_path.as_deref().is_some_and(|p| std::path::Path::new(p) == path))
+                })
+            });
+            if cached {
+                let result = read_ai_image(&path, orca_sync_protocol::MAX_MEDIA_BYTES as u64)
+                    .and_then(|bytes| decode_ai_preview(&bytes)).map(|image| (path, image));
+                let _ = tx.send((epoch, AiMediaUpdate::Cached(media_id, result)));
+                repaint();
+            }
+        });
+    }
+
+    pub(super) fn drain_ai_media(&mut self, ctx: &egui::Context) {
+        while let Ok((epoch, update)) = self.ai_media_rx.try_recv() {
+            if epoch != self.ai_media_epoch { continue; }
+            let (id, preview) = match update {
+                AiMediaUpdate::Pending(result) => {
+                    self.alpha_ai.media_loading = self.alpha_ai.media_loading.saturating_sub(1);
+                    match result {
+                        Ok((attachment, preview)) => {
+                            let id = attachment.dto.media_id.clone();
+                            self.alpha_ai.pending_attachments.push(attachment);
+                            (id, preview)
+                        }
+                        Err(err) => { self.alpha_ai.thread_error = Some(err); continue; }
+                    }
+                }
+                AiMediaUpdate::Cached(id, Ok((path, preview))) => {
+                    self.alpha_ai.media_paths.insert(id.clone(), path);
+                    (id, preview)
+                }
+                AiMediaUpdate::Cached(_, Err(err)) => {
+                    self.alpha_ai.thread_error = Some(err);
+                    continue;
+                }
+            };
+            if self.alpha_ai.media_textures.len() >= 32 {
+                if let Some(old) = self.alpha_ai.media_textures.keys().find(|key| {
+                    !self.alpha_ai.pending_attachments.iter().any(|item| &item.dto.media_id == *key)
+                }).cloned() {
+                    self.alpha_ai.media_textures.remove(&old);
+                    self.alpha_ai.media_paths.remove(&old);
+                }
+            }
+            let texture = ctx.load_texture(format!("ai-attachment-{id}"), preview, egui::TextureOptions::LINEAR);
+            self.alpha_ai.media_textures.insert(id, texture);
+        }
+    }
+
+    pub(super) fn start_ai_agent_run(&mut self, prompt: String) {
+        let trimmed = prompt.trim().to_string();
+        if trimmed.is_empty() || self.alpha_ai.loading_thread || self.alpha_ai.is_busy {
+            return;
+        }
+        let scope = self.current_account_scope();
+        let new_thread = self.alpha_ai.selected_thread.is_none();
+        let thread_id = self.alpha_ai.selected_thread.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.alpha_ai.selected_thread = Some(thread_id.clone());
         if let Some(flag) = self.alpha_ai.cancel_flag.take() {
             flag.store(true, Ordering::SeqCst);
         }
@@ -37,14 +384,19 @@ impl OrcaApp {
             .map(|m| (m.role.clone(), m.content.clone()))
             .collect();
 
-        self.alpha_ai.messages.push(AgentChatMessage {
-            id: format!("user-{run_id}"),
+        let pending = self.alpha_ai.pending_attachments.clone();
+        let message = AgentChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
             role: "user".to_string(),
             content: trimmed.clone(),
             thought: None,
             calls: Vec::new(),
             timestamp_ms: Utc::now().timestamp_millis(),
-        });
+            thread_id: thread_id.clone(),
+            attachments: pending.iter().map(|item| item.dto.clone()).collect(),
+            server_seq: 0,
+        };
+        self.alpha_ai.messages.push(message.clone());
 
         let visible_charts = self.build_visible_chart_contexts();
         let active_slot = self.alpha_split.effective_active_slot() + 1;
@@ -101,11 +453,82 @@ impl OrcaApp {
         let config = self.settings_state.ai_config.clone();
         let committee = self.alpha_ai.committee_mode;
         let events = self.core.event_sink();
+        let sync = Arc::clone(self.core.sync());
         self.core.spawn(async move {
+            let persisted = tokio::task::spawn_blocking(move || {
+                if new_thread {
+                    store_ai_thread_with_id(&sync, scope.clone(), &thread_id, &message.content, message.timestamp_ms)?;
+                }
+                let media = pending.iter().map(|item| {
+                    let dto = &item.dto;
+                    (StoredAiAttachment {
+                        account_scope: scope.clone(),
+                        media_id: dto.media_id.clone(),
+                        message_id: Some(message.id.clone()),
+                        mime_type: dto.mime_type.clone(),
+                        sha256: String::new(),
+                        size_bytes: dto.size_bytes as i64,
+                        width: dto.width.map(i64::from),
+                        height: dto.height.map(i64::from),
+                        file_name: dto.file_name.clone(),
+                        chart_meta_json: dto.chart_meta.as_ref().and_then(|meta| serde_json::to_string(meta).ok()),
+                        local_path: None,
+                        upload_state: "local_only".into(),
+                        created_at_ms: message.timestamp_ms,
+                    }, item.bytes.clone())
+                }).collect();
+                store_ai_message(&sync, scope, &message, media)?;
+                Ok::<_, String>(pending.into_iter().map(|item| orca_core::ai_agent::AiImageAttachment {
+                    mime_type: item.dto.mime_type,
+                    bytes: item.bytes,
+                }).collect())
+            }).await;
+            let Ok(Ok(images)) = persisted else {
+                events.emit(CoreEvent::AiAgentFailed {
+                    run_id,
+                    error: "Could not save the message locally. It was not sent to the provider.".into(),
+                });
+                return;
+            };
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
             run_agent_turn(
-                run_id, config, history, trimmed, turn_ctx, committee, events, cancel,
+                run_id,
+                config,
+                history,
+                trimmed,
+                images,
+                turn_ctx,
+                committee,
+                events,
+                cancel,
             )
             .await;
+        });
+    }
+
+    pub(super) fn save_ai_reply(&mut self, content: String, thought: Option<String>, calls: Vec<orca_core::ai_agent::AgentToolCallTrace>) {
+        let Some(thread_id) = self.alpha_ai.selected_thread.clone() else { return; };
+        let scope = self.current_account_scope();
+        let message = AgentChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: "assistant".to_owned(),
+            thread_id,
+            content,
+            thought,
+            calls,
+            timestamp_ms: Utc::now().timestamp_millis(),
+            attachments: Vec::new(),
+            server_seq: 0,
+        };
+        self.alpha_ai.messages.push(message.clone());
+        let sync = Arc::clone(self.core.sync());
+        let events = self.core.event_sink();
+        self.queue_sync_settings_work(move || {
+            if store_ai_message(&sync, scope, &message, Vec::new()).is_ok() {
+                events.emit(CoreEvent::AiThreadsUpdated);
+            }
         });
     }
 

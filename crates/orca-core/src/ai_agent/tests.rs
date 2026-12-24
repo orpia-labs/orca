@@ -7,12 +7,12 @@ use super::{
     provider::{parse_provider_body, provider_endpoint, split_thought_and_content},
     runner::{
         build_chat_request_body, build_chat_wire_tools, build_responses_request_body,
-        build_responses_wire_tools, is_missing_tools_history_error,
-        synthesize_budget_fallback_report,
+        build_responses_wire_tools, build_user_content, is_missing_tools_history_error,
+        is_vision_unsupported_error, synthesize_budget_fallback_report,
     },
     tools::{ai_tool_definitions, build_institutional_system_prompt, execute_local_tool},
-    AgentProtocol, AgentToolCallTrace, AgentTurnContext, AiAgentConfig, AiChartCommand,
-    BarSnapshot, ChartPaneContext,
+    AgentChatMessage, AgentProtocol, AgentToolCallTrace, AgentTurnContext, AiAgentConfig,
+    AiChartCommand, AiImageAttachment, BarSnapshot, ChartPaneContext,
 };
 
 #[test]
@@ -693,4 +693,71 @@ fn enhanced_ai_drawing_tools_and_system_prompt_cover_full_toolkit() {
             ..
         } if tool == "bars_pattern"
     )));
+}
+
+#[test]
+fn test_runner_plain_string_without_images_and_vision_error_hint() {
+    assert_eq!(
+        build_user_content(AgentProtocol::Chat, "Analyze BTC", &[]),
+        json!("Analyze BTC")
+    );
+    assert_eq!(
+        build_user_content(AgentProtocol::Responses, "Analyze BTC", &[]),
+        json!("Analyze BTC")
+    );
+
+    let att = vec![AiImageAttachment {
+        mime_type: "image/webp".to_string(),
+        bytes: b"fake-webp".to_vec(),
+    }];
+    let expected_data_url = format!(
+        "data:image/webp;base64,{}",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"fake-webp")
+    );
+
+    let chat_content = build_user_content(AgentProtocol::Chat, "Check chart", &att);
+    assert_eq!(
+        chat_content,
+        json!([
+            { "type": "text", "text": "Check chart" },
+            { "type": "image_url", "image_url": { "url": expected_data_url } }
+        ])
+    );
+
+    let resp_content = build_user_content(AgentProtocol::Responses, "Check chart", &att);
+    assert_eq!(
+        resp_content,
+        json!([
+            { "type": "input_text", "text": "Check chart" },
+            { "type": "input_image", "image_url": expected_data_url }
+        ])
+    );
+
+    assert!(is_vision_unsupported_error(
+        "HTTP 400: image_url is not supported by this model"
+    ));
+    assert!(is_vision_unsupported_error(
+        "HTTP 400: model does not support images"
+    ));
+    assert!(is_vision_unsupported_error(
+        "HTTP 400: multimodal inputs disabled"
+    ));
+    assert!(!is_vision_unsupported_error("HTTP 429 rate limited"));
+    assert!(!is_vision_unsupported_error(
+        "HTTP 400 Invalid parameter: `tools` is required"
+    ));
+
+    // Legacy AgentChatMessage JSON without sync fields must deserialize cleanly.
+    let legacy = json!({
+        "id": "m1",
+        "role": "user",
+        "content": "hi",
+        "thought": null,
+        "calls": [],
+        "timestamp_ms": 1700000000000i64
+    });
+    let msg: AgentChatMessage = serde_json::from_value(legacy).expect("legacy message parses");
+    assert_eq!(msg.thread_id, "");
+    assert!(msg.attachments.is_empty());
+    assert_eq!(msg.server_seq, 0);
 }

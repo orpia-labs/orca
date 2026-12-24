@@ -187,6 +187,16 @@ impl OrcaApp {
 
         self.render_alert_toasts(ctx);
         self.render_update_banner(ctx);
+        if self.active_view != ViewId::Settings && self.settings_state.pending_recovery_key.is_some()
+        {
+            if let Some(action) = crate::views::settings::render_recovery_key_modal(
+                ctx,
+                &self.theme,
+                &mut self.settings_state,
+            ) {
+                self.handle_settings_action(ctx, action);
+            }
+        }
     }
 
     pub(super) fn render_alert_toasts(&mut self, ctx: &egui::Context) {
@@ -714,7 +724,7 @@ impl OrcaApp {
             match action {
                 StatusAction::ToggleTheme => {
                     self.theme.toggle_light_dark();
-                    self.apply_theme_and_persist(ctx);
+                    self.apply_theme_and_persist(ctx, crate::theme::THEME_STORAGE_KEY);
                 }
                 StatusAction::ToggleSurface => {
                     let next = match self.theme.dark_surface() {
@@ -722,7 +732,7 @@ impl OrcaApp {
                         DarkSurface::PitchBlack => DarkSurface::Obsidian,
                     };
                     self.theme.set_dark_surface(next);
-                    self.apply_theme_and_persist(ctx);
+                    self.apply_theme_and_persist(ctx, crate::theme::DARK_SURFACE_STORAGE_KEY);
                 }
             }
         }

@@ -1,8 +1,10 @@
+use std::fmt;
 use std::path::PathBuf;
 
+use chrono::DateTime;
 use egui::{
-    vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke,
-    TextEdit,
+    vec2, Align, Align2, Area, Button, Color32, CornerRadius, Frame, Id, Layout, Margin, Order,
+    RichText, Sense, Stroke, TextEdit,
 };
 use orca_core::{
     ai_agent::{
@@ -12,9 +14,12 @@ use orca_core::{
     audio::SynthSound,
     discord_rpc::DiscordRpcStatus,
     news_reader::DetectedLocale,
+    sync::{SyncConnectionState, SyncStatusSnapshot, VaultState},
     AuthProfile,
 };
+use orca_sync_protocol::{dto::VaultEntry, MIN_PASSPHRASE_CHARS};
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::theme::{DarkSurface, OrcaTheme, ResolvedTheme, ThemePreference};
 use crate::views::alpha::workspace::render_code_badge;
@@ -218,7 +223,14 @@ pub fn format_notes_preview(notes: &str, max_lines: usize) -> String {
         .join("\n")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VaultUnlockMode {
+    #[default]
+    Passphrase,
+    RecoveryKey,
+}
+
+#[derive(Clone)]
 pub struct SettingsViewState {
     pub ai_config: AiAgentConfig,
     pub ai_draft: AiAgentConfig,
@@ -239,6 +251,112 @@ pub struct SettingsViewState {
     pub testing_alert_delivery: bool,
     pub alert_test_status: Option<(String, bool)>,
     pub updater: UpdaterUiState,
+    pub sync_status: SyncStatusSnapshot,
+    pub sync_base_url_draft: String,
+    pub sync_base_url_dirty: bool,
+    pub sync_base_url_error: Option<String>,
+    pub vault_state: VaultState,
+    pub vault_entries: Vec<VaultEntry>,
+    pub vault_busy: bool,
+    pub vault_status_msg: Option<(String, bool)>,
+    pub vault_import_local_ai_key: bool,
+    pub vault_setup_passphrase: String,
+    pub vault_setup_confirm: String,
+    pub vault_unlock_mode: VaultUnlockMode,
+    pub vault_unlock_passphrase: String,
+    pub vault_unlock_recovery_key: String,
+    pub vault_show_secrets: bool,
+    pub pending_recovery_key: Option<Zeroizing<String>>,
+    pub recovery_key_saved_ack: bool,
+    pub show_change_passphrase: bool,
+    pub vault_change_current: String,
+    pub vault_change_new: String,
+    pub vault_change_confirm: String,
+    pub vault_change_rotate_recovery: bool,
+    pub reset_vault_confirm: bool,
+    pub show_vault_entry_form: bool,
+    pub vault_entry_label: String,
+    pub vault_entry_base_url: String,
+    pub vault_entry_model: String,
+    pub vault_entry_protocol: AgentProtocol,
+    pub vault_entry_api_key: String,
+    pub vault_entry_set_active: bool,
+}
+
+impl fmt::Debug for SettingsViewState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingsViewState")
+            .field("ai_dirty", &self.ai_dirty)
+            .field("ai_testing", &self.ai_testing)
+            .field("sync_status", &self.sync_status)
+            .field("sync_base_url_draft", &self.sync_base_url_draft)
+            .field("vault_state", &self.vault_state)
+            .field("vault_entries_len", &self.vault_entries.len())
+            .field("vault_busy", &self.vault_busy)
+            .field("vault_import_local_ai_key", &self.vault_import_local_ai_key)
+            .field("vault_unlock_mode", &self.vault_unlock_mode)
+            .field(
+                "has_pending_recovery_key",
+                &self.pending_recovery_key.is_some(),
+            )
+            .field("recovery_key_saved_ack", &self.recovery_key_saved_ack)
+            .field("vault_secrets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for SettingsViewState {
+    fn drop(&mut self) {
+        self.clear_vault_passphrase_buffers();
+        self.pending_recovery_key = None;
+        self.ai_config.api_key.zeroize();
+        self.ai_draft.api_key.zeroize();
+    }
+}
+
+impl SettingsViewState {
+    pub fn clear_vault_passphrase_buffers(&mut self) {
+        self.vault_setup_passphrase.zeroize();
+        self.vault_setup_confirm.zeroize();
+        self.vault_unlock_passphrase.zeroize();
+        self.vault_unlock_recovery_key.zeroize();
+        self.vault_change_current.zeroize();
+        self.vault_change_new.zeroize();
+        self.vault_change_confirm.zeroize();
+        self.vault_entry_api_key.zeroize();
+    }
+
+    pub fn clear_recovery_key(&mut self) {
+        self.pending_recovery_key = None;
+        self.recovery_key_saved_ack = false;
+    }
+
+    pub fn clear_vault_secrets_and_display(&mut self) {
+        self.clear_vault_passphrase_buffers();
+        self.clear_recovery_key();
+        self.ai_config.api_key.zeroize();
+        self.ai_draft.api_key.zeroize();
+        self.ai_dirty = false;
+        self.vault_entries.clear();
+        self.vault_busy = false;
+        self.vault_status_msg = None;
+        self.vault_import_local_ai_key = false;
+        self.vault_unlock_mode = VaultUnlockMode::Passphrase;
+        self.vault_show_secrets = false;
+        self.show_change_passphrase = false;
+        self.vault_change_rotate_recovery = false;
+        self.reset_vault_confirm = false;
+        self.show_vault_entry_form = false;
+        self.vault_entry_label.clear();
+        self.vault_entry_base_url.clear();
+        self.vault_entry_model.clear();
+        self.vault_entry_protocol = AgentProtocol::Chat;
+        self.vault_entry_set_active = true;
+        self.vault_state = VaultState::NotInitialized;
+        self.sync_status = SyncStatusSnapshot::default();
+        self.sync_base_url_dirty = false;
+        self.sync_base_url_error = None;
+    }
 }
 
 impl Default for SettingsViewState {
@@ -264,6 +382,36 @@ impl Default for SettingsViewState {
             testing_alert_delivery: false,
             alert_test_status: None,
             updater: UpdaterUiState::default(),
+            sync_status: SyncStatusSnapshot::default(),
+            sync_base_url_draft: String::new(),
+            sync_base_url_dirty: false,
+            sync_base_url_error: None,
+            vault_state: VaultState::NotInitialized,
+            vault_entries: Vec::new(),
+            vault_busy: false,
+            vault_status_msg: None,
+            vault_import_local_ai_key: false,
+            vault_setup_passphrase: String::new(),
+            vault_setup_confirm: String::new(),
+            vault_unlock_mode: VaultUnlockMode::Passphrase,
+            vault_unlock_passphrase: String::new(),
+            vault_unlock_recovery_key: String::new(),
+            vault_show_secrets: false,
+            pending_recovery_key: None,
+            recovery_key_saved_ack: false,
+            show_change_passphrase: false,
+            vault_change_current: String::new(),
+            vault_change_new: String::new(),
+            vault_change_confirm: String::new(),
+            vault_change_rotate_recovery: false,
+            reset_vault_confirm: false,
+            show_vault_entry_form: false,
+            vault_entry_label: String::new(),
+            vault_entry_base_url: String::new(),
+            vault_entry_model: String::new(),
+            vault_entry_protocol: AgentProtocol::Chat,
+            vault_entry_api_key: String::new(),
+            vault_entry_set_active: true,
         }
     }
 }
@@ -281,7 +429,7 @@ pub struct SettingsTelemetry<'a> {
     pub active_drawing_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum SettingsAction {
     SaveAiConfig(AiAgentConfig),
     TestAiConnection(AiAgentConfig),
@@ -307,6 +455,119 @@ pub enum SettingsAction {
     CheckForUpdates,
     DownloadUpdate,
     OpenDownloadedInstaller,
+    SyncNow,
+    SaveSyncBaseUrl(String),
+    SetupVault {
+        passphrase: String,
+        import_local_ai_key: bool,
+    },
+    ConfirmRecoveryKeySaved,
+    UnlockVaultPassphrase(String),
+    UnlockVaultRecoveryKey(String),
+    ChangeVaultPassphrase {
+        current: String,
+        new_passphrase: String,
+        rotate_recovery: bool,
+    },
+    LockVault,
+    ResetRemoteVault,
+    SaveVaultEntry {
+        label: String,
+        base_url: String,
+        api_key: String,
+        model: String,
+        protocol: AgentProtocol,
+        set_active: bool,
+    },
+}
+
+impl fmt::Debug for SettingsAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SaveAiConfig(cfg) => f
+                .debug_struct("SaveAiConfig")
+                .field("base_url", &cfg.base_url)
+                .field("model", &cfg.model)
+                .field("protocol", &cfg.protocol)
+                .field("temperature", &cfg.temperature)
+                .field("api_key", &"[REDACTED]")
+                .finish(),
+            Self::TestAiConnection(cfg) => f
+                .debug_struct("TestAiConnection")
+                .field("base_url", &cfg.base_url)
+                .field("model", &cfg.model)
+                .field("protocol", &cfg.protocol)
+                .field("api_key", &"[REDACTED]")
+                .finish(),
+            Self::SetupVault {
+                import_local_ai_key,
+                ..
+            } => f
+                .debug_struct("SetupVault")
+                .field("passphrase", &"[REDACTED]")
+                .field("import_local_ai_key", import_local_ai_key)
+                .finish(),
+            Self::UnlockVaultPassphrase(_) => f
+                .debug_tuple("UnlockVaultPassphrase")
+                .field(&"[REDACTED]")
+                .finish(),
+            Self::UnlockVaultRecoveryKey(_) => f
+                .debug_tuple("UnlockVaultRecoveryKey")
+                .field(&"[REDACTED]")
+                .finish(),
+            Self::ChangeVaultPassphrase {
+                rotate_recovery, ..
+            } => f
+                .debug_struct("ChangeVaultPassphrase")
+                .field("current", &"[REDACTED]")
+                .field("new_passphrase", &"[REDACTED]")
+                .field("rotate_recovery", rotate_recovery)
+                .finish(),
+            Self::SaveVaultEntry {
+                label,
+                base_url,
+                model,
+                protocol,
+                set_active,
+                ..
+            } => f
+                .debug_struct("SaveVaultEntry")
+                .field("label", label)
+                .field("base_url", base_url)
+                .field("api_key", &"[REDACTED]")
+                .field("model", model)
+                .field("protocol", protocol)
+                .field("set_active", set_active)
+                .finish(),
+            Self::RetryKeyring => f.write_str("RetryKeyring"),
+            Self::AudioChanged => f.write_str("AudioChanged"),
+            Self::TestAudio(s) => f.debug_tuple("TestAudio").field(s).finish(),
+            Self::SetTheme(p) => f.debug_tuple("SetTheme").field(p).finish(),
+            Self::SetDarkSurface(s) => f.debug_tuple("SetDarkSurface").field(s).finish(),
+            Self::SetTimeframe(tf) => f.debug_tuple("SetTimeframe").field(tf).finish(),
+            Self::SetAlphaPreset(b) => f.debug_tuple("SetAlphaPreset").field(b).finish(),
+            Self::RestoreAlphaPresets => f.write_str("RestoreAlphaPresets"),
+            Self::ResetActiveIndicators => f.write_str("ResetActiveIndicators"),
+            Self::ResetActiveDrawings => f.write_str("ResetActiveDrawings"),
+            Self::OpenUniverse => f.write_str("OpenUniverse"),
+            Self::SignIn => f.write_str("SignIn"),
+            Self::SignOut => f.write_str("SignOut"),
+            Self::DetectIpLocale => f.write_str("DetectIpLocale"),
+            Self::NewsLocaleChanged => f.write_str("NewsLocaleChanged"),
+            Self::DiscordPrefsChanged => f.write_str("DiscordPrefsChanged"),
+            Self::RefreshDiscordRpc => f.write_str("RefreshDiscordRpc"),
+            Self::AlertDeliveryChanged => f.write_str("AlertDeliveryChanged"),
+            Self::TestAlertDelivery => f.write_str("TestAlertDelivery"),
+            Self::CheckForUpdates => f.write_str("CheckForUpdates"),
+            Self::DownloadUpdate => f.write_str("DownloadUpdate"),
+            Self::OpenDownloadedInstaller => f.write_str("OpenDownloadedInstaller"),
+            Self::SyncNow => f.write_str("SyncNow"),
+            Self::SaveSyncBaseUrl(u) => f.debug_tuple("SaveSyncBaseUrl").field(u).finish(),
+            Self::ConfirmRecoveryKeySaved => f.write_str("ConfirmRecoveryKeySaved"),
+            Self::LockVault => f.write_str("LockVault"),
+            Self::ResetRemoteVault => f.write_str("ResetRemoteVault"),
+        }
+    }
 }
 
 fn header_tag(ui: &mut egui::Ui, label: &str, fg: Color32) {
@@ -689,6 +950,7 @@ pub fn render_settings_view(
                                                     theme,
                                                     state,
                                                     telemetry.active_tf,
+                                                    telemetry.auth.is_some(),
                                                     &mut actions,
                                                 );
                                             },
@@ -717,6 +979,7 @@ pub fn render_settings_view(
                                         theme,
                                         state,
                                         telemetry.active_tf,
+                                        telemetry.auth.is_some(),
                                         &mut actions,
                                     );
                                     render_column_two(ui, theme, state, &telemetry, &mut actions);
@@ -727,6 +990,10 @@ pub fn render_settings_view(
                 });
         });
 
+    if let Some(modal_action) = render_recovery_key_modal(ui.ctx(), theme, state) {
+        actions.push(modal_action);
+    }
+
     actions
 }
 
@@ -735,6 +1002,7 @@ fn render_column_one(
     theme: &OrcaTheme,
     state: &mut SettingsViewState,
     active_tf: &str,
+    signed_in: bool,
     actions: &mut Vec<SettingsAction>,
 ) {
     // [AI] AI AGENT & PROVIDER
@@ -1291,6 +1559,812 @@ fn render_column_one(
             );
         },
     );
+
+    render_cloud_sync_and_vault_card(ui, theme, state, signed_in, actions);
+}
+
+fn format_last_synced(ts_ms: Option<i64>) -> String {
+    match ts_ms.and_then(DateTime::from_timestamp_millis) {
+        Some(dt) => dt.format("%Y-%m-%d %H:%M UTC").to_string(),
+        None => "Never".to_string(),
+    }
+}
+
+fn render_reset_vault_controls(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    state: &mut SettingsViewState,
+    actions: &mut Vec<SettingsAction>,
+) {
+    if !state.reset_vault_confirm {
+        if ui
+            .add_enabled(!state.vault_busy, kbtn(theme, "RESET VAULT"))
+            .clicked()
+        {
+            state.reset_vault_confirm = true;
+        }
+        return;
+    }
+
+    Frame::NONE
+        .fill(theme.crit_bg())
+        .stroke(Stroke::new(1.0, theme.down()))
+        .corner_radius(CornerRadius::same(2))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let w = ui.available_width().max(1.0);
+            ui.set_width(w);
+            ui.set_max_width(w);
+            ui.label(
+                RichText::new(
+                    "Deleting the remote vault permanently erases all synced API keys on the server. Local-only keys remain untouched.",
+                )
+                .size(10.0)
+                .color(theme.down()),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                let confirm_btn = Button::new(
+                    RichText::new("CONFIRM DELETE VAULT")
+                        .size(10.0)
+                        .monospace()
+                        .strong()
+                        .color(theme.on_accent()),
+                )
+                .fill(theme.down())
+                .stroke(Stroke::new(1.0, theme.down()))
+                .corner_radius(CornerRadius::same(2))
+                .min_size(vec2(38.0, 21.0));
+                if ui.add_enabled(!state.vault_busy, confirm_btn).clicked() {
+                    state.reset_vault_confirm = false;
+                    state.vault_busy = true;
+                    state.vault_status_msg = None;
+                    actions.push(SettingsAction::ResetRemoteVault);
+                }
+                if ui.add(kbtn(theme, "CANCEL")).clicked() {
+                    state.reset_vault_confirm = false;
+                }
+            });
+        });
+}
+
+fn render_cloud_sync_and_vault_card(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    state: &mut SettingsViewState,
+    signed_in: bool,
+    actions: &mut Vec<SettingsAction>,
+) {
+    let sync_badge = if !signed_in {
+        ("SIGNED OUT", theme.muted())
+    } else {
+        match state.sync_status.state {
+            SyncConnectionState::Disabled => ("DISABLED", theme.muted()),
+            SyncConnectionState::Idle => ("SYNCED", theme.up()),
+            SyncConnectionState::Syncing => ("SYNCING…", theme.accent()),
+            SyncConnectionState::Offline => ("OFFLINE", theme.warn()),
+            SyncConnectionState::Error => ("ERROR", theme.down()),
+        }
+    };
+
+    panel_card(
+        ui,
+        theme,
+        "09",
+        "CLOUD SYNC & E2EE VAULT",
+        Some(sync_badge),
+        true,
+        |ui| {
+            ui.label(
+                RichText::new(
+                    "Sync workspace preferences and AI threads across devices. API keys stay end-to-end encrypted.",
+                )
+                .size(10.0)
+                .color(theme.text_2()),
+            );
+
+            if !signed_in {
+                ui.label(
+                    RichText::new("Sign in under Gateway & System Telemetry to enable cloud sync and the encrypted vault.")
+                        .size(10.0)
+                        .color(theme.muted()),
+                );
+                return;
+            }
+
+            let pending_str = state.sync_status.pending_outbox.to_string();
+            let last_sync_str = format_last_synced(state.sync_status.last_synced_at_ms);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Pending Outbox")
+                        .size(10.5)
+                        .color(theme.text_2()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(pending_str)
+                            .size(10.5)
+                            .strong()
+                            .monospace()
+                            .color(if state.sync_status.pending_outbox > 0 {
+                                theme.warn()
+                            } else {
+                                theme.text()
+                            }),
+                    );
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Last Synced")
+                        .size(10.5)
+                        .color(theme.text_2()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(last_sync_str)
+                            .size(10.5)
+                            .monospace()
+                            .color(theme.text()),
+                    );
+                });
+            });
+            if let Some(err) = &state.sync_status.last_error {
+                ui.label(
+                    RichText::new(err)
+                        .size(10.0)
+                        .monospace()
+                        .color(theme.down()),
+                );
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                let sync_busy = state.sync_status.state == SyncConnectionState::Syncing;
+                let sync_lbl = if sync_busy { "SYNCING…" } else { "SYNC NOW" };
+                if ui
+                    .add_enabled(!sync_busy, kbtn_primary(theme, sync_lbl))
+                    .clicked()
+                {
+                    actions.push(SettingsAction::SyncNow);
+                }
+            });
+
+            ui.label(
+                RichText::new("Sync Server Base URL (Optional Override)")
+                    .size(10.0)
+                    .strong()
+                    .color(theme.text()),
+            );
+            styled_input(ui, theme, true, |ui| {
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut state.sync_base_url_draft)
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("https://api-engine.wign.dev")
+                            .font(egui::FontId::monospace(10.5)),
+                    )
+                    .changed()
+                {
+                    state.sync_base_url_dirty = true;
+                    state.sync_base_url_error = None;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                if ui.add(kbtn(theme, "SAVE URL")).clicked() {
+                    let trimmed = state.sync_base_url_draft.trim().to_string();
+                    state.sync_base_url_error = None;
+                    actions.push(SettingsAction::SaveSyncBaseUrl(trimmed));
+                }
+                if ui.add(kbtn(theme, "RESET URL")).clicked() {
+                    state.sync_base_url_draft.clear();
+                    state.sync_base_url_dirty = false;
+                    state.sync_base_url_error = None;
+                    actions.push(SettingsAction::SaveSyncBaseUrl(String::new()));
+                }
+            });
+            if let Some(err) = &state.sync_base_url_error {
+                ui.label(RichText::new(err).size(10.0).color(theme.down()));
+            }
+
+            ui.add_space(4.0);
+            row_divider(ui, theme);
+            ui.add_space(4.0);
+
+            let (vault_tag, vault_col) = match &state.vault_state {
+                VaultState::NotInitialized => ("NOT SET UP", theme.muted()),
+                VaultState::Locked => ("LOCKED", theme.warn()),
+                VaultState::Unlocked { .. } => ("UNLOCKED", theme.up()),
+                VaultState::Error(_) => ("ERROR", theme.down()),
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("E2EE API KEY VAULT")
+                        .size(10.5)
+                        .strong()
+                        .monospace()
+                        .color(theme.text()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    header_tag(ui, vault_tag, vault_col);
+                    if !matches!(state.vault_state, VaultState::NotInitialized) {
+                        let toggle_lbl = if state.vault_show_secrets {
+                            "HIDE"
+                        } else {
+                            "SHOW"
+                        };
+                        if ui
+                            .add(kbtn_toggle(theme, toggle_lbl, state.vault_show_secrets))
+                            .clicked()
+                        {
+                            state.vault_show_secrets = !state.vault_show_secrets;
+                        }
+                    }
+                });
+            });
+
+            if let Some((msg, is_err)) = &state.vault_status_msg {
+                ui.label(RichText::new(msg).size(10.0).monospace().color(if *is_err {
+                    theme.down()
+                } else {
+                    theme.up()
+                }));
+            }
+
+            match state.vault_state.clone() {
+                VaultState::NotInitialized => {
+                    ui.label(
+                        RichText::new(format!(
+                            "Create a passphrase (min {MIN_PASSPHRASE_CHARS} chars) to encrypt synced AI keys."
+                        ))
+                        .size(10.0)
+                        .color(theme.text_2()),
+                    );
+                    styled_input(ui, theme, !state.vault_busy, |ui| {
+                        ui.add_enabled(
+                            !state.vault_busy,
+                            TextEdit::singleline(&mut state.vault_setup_passphrase)
+                                .frame(Frame::NONE)
+                                .password(!state.vault_show_secrets)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Vault passphrase")
+                                .font(egui::FontId::monospace(10.5)),
+                        );
+                    });
+                    styled_input(ui, theme, !state.vault_busy, |ui| {
+                        ui.add_enabled(
+                            !state.vault_busy,
+                            TextEdit::singleline(&mut state.vault_setup_confirm)
+                                .frame(Frame::NONE)
+                                .password(!state.vault_show_secrets)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Confirm vault passphrase")
+                                .font(egui::FontId::monospace(10.5)),
+                        );
+                    });
+                    ui.add_enabled(
+                        !state.vault_busy,
+                        egui::Checkbox::new(
+                            &mut state.vault_import_local_ai_key,
+                            "Import current local AI key into encrypted vault",
+                        ),
+                    );
+                    let lbl = if state.vault_busy {
+                        "CREATING VAULT…"
+                    } else {
+                        "SETUP VAULT"
+                    };
+                    if ui
+                        .add_enabled(!state.vault_busy, kbtn_primary(theme, lbl))
+                        .clicked()
+                    {
+                        if state.vault_setup_passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
+                            state.vault_status_msg = Some((
+                                format!(
+                                    "Passphrase must be at least {MIN_PASSPHRASE_CHARS} characters."
+                                ),
+                                true,
+                            ));
+                        } else if state.vault_setup_passphrase != state.vault_setup_confirm {
+                            state.vault_status_msg =
+                                Some(("Passphrases do not match.".to_string(), true));
+                        } else {
+                            let passphrase = std::mem::take(&mut state.vault_setup_passphrase);
+                            state.vault_setup_confirm.zeroize();
+                            let import_local_ai_key = state.vault_import_local_ai_key;
+                            state.vault_import_local_ai_key = false;
+                            state.vault_busy = true;
+                            state.vault_status_msg = None;
+                            actions.push(SettingsAction::SetupVault {
+                                passphrase,
+                                import_local_ai_key,
+                            });
+                        }
+                    }
+                }
+                VaultState::Locked => {
+                    let mode_idx = Some(match state.vault_unlock_mode {
+                        VaultUnlockMode::Passphrase => 0,
+                        VaultUnlockMode::RecoveryKey => 1,
+                    });
+                    if let Some(picked) = seg_group(
+                        ui,
+                        theme,
+                        &["PASSPHRASE", "RECOVERY KEY"],
+                        mode_idx,
+                        !state.vault_busy,
+                    ) {
+                        state.vault_unlock_mode = if picked == 0 {
+                            VaultUnlockMode::Passphrase
+                        } else {
+                            VaultUnlockMode::RecoveryKey
+                        };
+                        state.vault_status_msg = None;
+                    }
+
+                    match state.vault_unlock_mode {
+                        VaultUnlockMode::Passphrase => {
+                            styled_input(ui, theme, !state.vault_busy, |ui| {
+                                ui.add_enabled(
+                                    !state.vault_busy,
+                                    TextEdit::singleline(&mut state.vault_unlock_passphrase)
+                                        .frame(Frame::NONE)
+                                        .password(!state.vault_show_secrets)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("Enter vault passphrase")
+                                        .font(egui::FontId::monospace(10.5)),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                let lbl = if state.vault_busy {
+                                    "UNLOCKING…"
+                                } else {
+                                    "UNLOCK VAULT"
+                                };
+                                if ui
+                                    .add_enabled(!state.vault_busy, kbtn_primary(theme, lbl))
+                                    .clicked()
+                                {
+                                    if state.vault_unlock_passphrase.is_empty() {
+                                        state.vault_status_msg = Some((
+                                            "Enter your vault passphrase.".to_string(),
+                                            true,
+                                        ));
+                                    } else {
+                                        let pass =
+                                            std::mem::take(&mut state.vault_unlock_passphrase);
+                                        state.vault_busy = true;
+                                        state.vault_status_msg = None;
+                                        actions.push(SettingsAction::UnlockVaultPassphrase(pass));
+                                    }
+                                }
+                                render_reset_vault_controls(ui, theme, state, actions);
+                            });
+                        }
+                        VaultUnlockMode::RecoveryKey => {
+                            styled_input(ui, theme, !state.vault_busy, |ui| {
+                                ui.add_enabled(
+                                    !state.vault_busy,
+                                    TextEdit::singleline(&mut state.vault_unlock_recovery_key)
+                                        .frame(Frame::NONE)
+                                        .password(!state.vault_show_secrets)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("ORCA-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
+                                        .font(egui::FontId::monospace(10.5)),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                let lbl = if state.vault_busy {
+                                    "UNLOCKING…"
+                                } else {
+                                    "UNLOCK WITH KEY"
+                                };
+                                if ui
+                                    .add_enabled(!state.vault_busy, kbtn_primary(theme, lbl))
+                                    .clicked()
+                                {
+                                    if state.vault_unlock_recovery_key.trim().is_empty() {
+                                        state.vault_status_msg =
+                                            Some(("Enter your recovery key.".to_string(), true));
+                                    } else {
+                                        let rk =
+                                            std::mem::take(&mut state.vault_unlock_recovery_key);
+                                        state.vault_busy = true;
+                                        state.vault_status_msg = None;
+                                        actions.push(SettingsAction::UnlockVaultRecoveryKey(rk));
+                                    }
+                                }
+                                render_reset_vault_controls(ui, theme, state, actions);
+                            });
+                        }
+                    }
+                }
+                VaultState::Unlocked {
+                    version,
+                    entry_count,
+                } => {
+                    ui.label(
+                        RichText::new(format!(
+                            "Unlocked · v{version} · {entry_count} entr{}",
+                            if entry_count == 1 { "y" } else { "ies" }
+                        ))
+                        .size(10.0)
+                        .monospace()
+                        .color(theme.up()),
+                    );
+
+                    for entry in &state.vault_entries {
+                        Frame::NONE
+                            .fill(theme.bar_2())
+                            .stroke(Stroke::new(1.0, theme.line_2()))
+                            .corner_radius(CornerRadius::same(2))
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                let w = ui.available_width().max(1.0);
+                                ui.set_width(w);
+                                ui.set_max_width(w);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&entry.label)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(theme.text()),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(entry.protocol.to_ascii_uppercase())
+                                                .size(9.5)
+                                                .monospace()
+                                                .color(theme.muted()),
+                                        );
+                                    });
+                                });
+                                ui.label(
+                                    RichText::new(format!("{} · {}", entry.base_url, entry.model))
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.text_2()),
+                                );
+                            });
+                    }
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        if ui
+                            .add_enabled(!state.vault_busy, kbtn(theme, "LOCK VAULT"))
+                            .clicked()
+                        {
+                            state.clear_vault_passphrase_buffers();
+                            state.vault_busy = true;
+                            state.vault_status_msg = None;
+                            actions.push(SettingsAction::LockVault);
+                        }
+                        let entry_lbl = if state.show_vault_entry_form {
+                            "HIDE ENTRY FORM"
+                        } else {
+                            "ADD VAULT ENTRY"
+                        };
+                        if ui
+                            .add(kbtn_toggle(theme, entry_lbl, state.show_vault_entry_form))
+                            .clicked()
+                        {
+                            state.show_vault_entry_form = !state.show_vault_entry_form;
+                        }
+                        let cp_lbl = if state.show_change_passphrase {
+                            "HIDE PASSPHRASE"
+                        } else {
+                            "CHANGE PASSPHRASE"
+                        };
+                        if ui
+                            .add(kbtn_toggle(theme, cp_lbl, state.show_change_passphrase))
+                            .clicked()
+                        {
+                            state.show_change_passphrase = !state.show_change_passphrase;
+                        }
+                    });
+
+                    if state.show_vault_entry_form {
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_entry_label)
+                                    .frame(Frame::NONE)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Label (e.g. OpenAI Prod)")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_entry_base_url)
+                                    .frame(Frame::NONE)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("https://api.openai.com/v1")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_entry_model)
+                                    .frame(Frame::NONE)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Model ID (e.g. gpt-4.1)")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        let proto_idx = Some(match state.vault_entry_protocol {
+                            AgentProtocol::Chat => 0,
+                            AgentProtocol::Responses => 1,
+                        });
+                        if let Some(picked) = seg_group(
+                            ui,
+                            theme,
+                            &["CHAT COMPLETIONS", "RESPONSES API"],
+                            proto_idx,
+                            !state.vault_busy,
+                        ) {
+                            state.vault_entry_protocol = if picked == 0 {
+                                AgentProtocol::Chat
+                            } else {
+                                AgentProtocol::Responses
+                            };
+                        }
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_entry_api_key)
+                                    .frame(Frame::NONE)
+                                    .password(!state.vault_show_secrets)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("API Key (sk-...)")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        ui.add_enabled(
+                            !state.vault_busy,
+                            egui::Checkbox::new(
+                                &mut state.vault_entry_set_active,
+                                "Set as active provider",
+                            ),
+                        );
+                        if ui
+                            .add_enabled(!state.vault_busy, kbtn_primary(theme, "SAVE ENTRY"))
+                            .clicked()
+                        {
+                            let label = state.vault_entry_label.trim().to_string();
+                            let base_url = state.vault_entry_base_url.trim().to_string();
+                            let model = state.vault_entry_model.trim().to_string();
+                            let api_key = state.vault_entry_api_key.trim().to_string();
+                            if label.is_empty() || base_url.is_empty() || api_key.is_empty() {
+                                state.vault_status_msg = Some((
+                                    "Label, Base URL, and API Key are required.".to_string(),
+                                    true,
+                                ));
+                            } else {
+                                state.vault_entry_api_key.zeroize();
+                                state.vault_busy = true;
+                                state.vault_status_msg = None;
+                                state.show_vault_entry_form = false;
+                                actions.push(SettingsAction::SaveVaultEntry {
+                                    label,
+                                    base_url,
+                                    api_key,
+                                    model,
+                                    protocol: state.vault_entry_protocol,
+                                    set_active: state.vault_entry_set_active,
+                                });
+                            }
+                        }
+                    }
+
+                    if state.show_change_passphrase {
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_change_current)
+                                    .frame(Frame::NONE)
+                                    .password(!state.vault_show_secrets)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Current passphrase or recovery key")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_change_new)
+                                    .frame(Frame::NONE)
+                                    .password(!state.vault_show_secrets)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("New passphrase")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        styled_input(ui, theme, !state.vault_busy, |ui| {
+                            ui.add_enabled(
+                                !state.vault_busy,
+                                TextEdit::singleline(&mut state.vault_change_confirm)
+                                    .frame(Frame::NONE)
+                                    .password(!state.vault_show_secrets)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Confirm new passphrase")
+                                    .font(egui::FontId::monospace(10.5)),
+                            );
+                        });
+                        ui.add_enabled(
+                            !state.vault_busy,
+                            egui::Checkbox::new(
+                                &mut state.vault_change_rotate_recovery,
+                                "Rotate recovery key (invalidates previous key)",
+                            ),
+                        );
+                        if ui
+                            .add_enabled(
+                                !state.vault_busy,
+                                kbtn_primary(theme, "UPDATE PASSPHRASE"),
+                            )
+                            .clicked()
+                        {
+                            if state.vault_change_current.is_empty() {
+                                state.vault_status_msg = Some((
+                                    "Enter current passphrase or recovery key.".to_string(),
+                                    true,
+                                ));
+                            } else if state.vault_change_new.chars().count() < MIN_PASSPHRASE_CHARS
+                            {
+                                state.vault_status_msg = Some((
+                                    format!(
+                                        "New passphrase must be at least {MIN_PASSPHRASE_CHARS} characters."
+                                    ),
+                                    true,
+                                ));
+                            } else if state.vault_change_new != state.vault_change_confirm {
+                                state.vault_status_msg =
+                                    Some(("New passphrases do not match.".to_string(), true));
+                            } else {
+                                let current = std::mem::take(&mut state.vault_change_current);
+                                let new_passphrase = std::mem::take(&mut state.vault_change_new);
+                                state.vault_change_confirm.zeroize();
+                                let rotate_recovery = state.vault_change_rotate_recovery;
+                                state.vault_change_rotate_recovery = false;
+                                state.show_change_passphrase = false;
+                                state.vault_busy = true;
+                                state.vault_status_msg = None;
+                                actions.push(SettingsAction::ChangeVaultPassphrase {
+                                    current,
+                                    new_passphrase,
+                                    rotate_recovery,
+                                });
+                            }
+                        }
+                    }
+
+                    render_reset_vault_controls(ui, theme, state, actions);
+                }
+                VaultState::Error(err) => {
+                    ui.label(
+                        RichText::new(err)
+                            .size(10.0)
+                            .monospace()
+                            .color(theme.down()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        if ui
+                            .add_enabled(!state.vault_busy, kbtn(theme, "LOCK VAULT"))
+                            .clicked()
+                        {
+                            state.clear_vault_passphrase_buffers();
+                            state.vault_busy = true;
+                            actions.push(SettingsAction::LockVault);
+                        }
+                        render_reset_vault_controls(ui, theme, state, actions);
+                    });
+                }
+            }
+        },
+    );
+}
+
+pub fn render_recovery_key_modal(
+    ctx: &egui::Context,
+    theme: &OrcaTheme,
+    state: &mut SettingsViewState,
+) -> Option<SettingsAction> {
+    let key_text = state.pending_recovery_key.as_ref()?.as_str().to_string();
+    let mut action = None;
+    let viewport = ctx.viewport_rect();
+    let card_w = 420.0_f32.min((viewport.width() - 32.0).max(280.0));
+
+    // Backdrop blocks clicks underneath without allowing accidental dismissal.
+    Area::new(Id::unique("orca_recovery_key_modal_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(viewport.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(viewport.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(180));
+        });
+
+    Area::new(Id::unique("orca_recovery_key_modal_card"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(theme.panel())
+                .stroke(Stroke::new(1.0, theme.warn()))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(20))
+                .show(ui, |ui| {
+                    let inner_w = (card_w - 40.0).max(220.0);
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+
+                    ui.label(
+                        RichText::new("SAVE YOUR RECOVERY KEY")
+                            .size(13.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.warn()),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "This one-time recovery key is shown only once. Store it safely offline before closing.",
+                        )
+                        .size(10.5)
+                        .color(theme.text_2()),
+                    );
+
+                    Frame::NONE
+                        .fill(theme.bg())
+                        .stroke(Stroke::new(1.0, theme.line()))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            let w = ui.available_width().max(1.0);
+                            ui.set_width(w);
+                            ui.label(
+                                RichText::new(&key_text)
+                                    .size(11.5)
+                                    .strong()
+                                    .monospace()
+                                    .color(theme.accent()),
+                            );
+                        });
+
+                    ui.horizontal(|ui| {
+                        if ui.add(kbtn(theme, "COPY KEY")).clicked() {
+                            ctx.copy_text(key_text.clone());
+                        }
+                    });
+
+                    ui.checkbox(
+                        &mut state.recovery_key_saved_ack,
+                        "I have saved my recovery key",
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                state.recovery_key_saved_ack,
+                                kbtn_primary(theme, "DONE"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(SettingsAction::ConfirmRecoveryKeySaved);
+                        }
+                    });
+                });
+        });
+
+    action
 }
 
 fn render_column_two(
@@ -2097,5 +3171,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settings_default_import_local_ai_key_is_unchecked_and_debug_redacts_secrets() {
+        let state = SettingsViewState::default();
+        assert!(!state.vault_import_local_ai_key);
+        assert!(!state.recovery_key_saved_ack);
+
+        let setup_dbg = format!(
+            "{:?}",
+            SettingsAction::SetupVault {
+                passphrase: "super-secret-passphrase".to_string(),
+                import_local_ai_key: false,
+            }
+        );
+        assert!(!setup_dbg.contains("super-secret-passphrase"));
+        assert!(setup_dbg.contains("REDACTED"));
+
+        let unlock_dbg = format!(
+            "{:?}",
+            SettingsAction::UnlockVaultRecoveryKey("ORCA-SECRET-KEY".to_string())
+        );
+        assert!(!unlock_dbg.contains("ORCA-SECRET-KEY"));
+
+        let entry_dbg = format!(
+            "{:?}",
+            SettingsAction::SaveVaultEntry {
+                label: "OpenAI".to_string(),
+                base_url: "https://api.openai.com/v1".to_string(),
+                api_key: "sk-live-secret-123".to_string(),
+                model: "gpt-4.1".to_string(),
+                protocol: AgentProtocol::Chat,
+                set_active: true,
+            }
+        );
+        assert!(!entry_dbg.contains("sk-live-secret-123"));
+        assert!(entry_dbg.contains("REDACTED"));
+    }
+
+    #[test]
+    fn recovery_key_modal_gates_done_until_acknowledged() {
+        let theme = OrcaTheme::default();
+        let mut state = SettingsViewState::default();
+        state.pending_recovery_key = Some(Zeroizing::new(
+            "ORCA-12345-ABCDE-67890-FGHIJ-KLMNO-PQRST".to_string(),
+        ));
+        state.recovery_key_saved_ack = false;
+
+        let ctx = egui::Context::default();
+        let run_frame = |st: &mut SettingsViewState, events: Vec<egui::Event>| {
+            let mut emitted = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                emitted = render_recovery_key_modal(ui.ctx(), &theme, st);
+            });
+            let rects = collect_text_rects(&out.shapes);
+            out.drop_without_applying_deltas();
+            (emitted, rects)
+        };
+
+        // An Area's initial sizing pass does not paint its widgets.
+        let (initial_action, _) = run_frame(&mut state, vec![]);
+        assert!(initial_action.is_none());
+        let click_done = |state: &mut SettingsViewState| {
+            let (action, rects) = run_frame(state, vec![]);
+            assert!(action.is_none());
+            let pos = find_exact_text_rect(&rects, "DONE").center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run_frame(state, vec![egui::Event::PointerMoved(pos)]);
+            let (pressed, _) = run_frame(state, vec![button(true)]);
+            assert!(pressed.is_none());
+            run_frame(state, vec![button(false)]).0
+        };
+        assert!(
+            click_done(&mut state).is_none(),
+            "DONE must remain disabled until recovery key checkbox is checked"
+        );
+
+        state.recovery_key_saved_ack = true;
+        let emitted_enabled = click_done(&mut state);
+        assert_eq!(
+            emitted_enabled,
+            Some(SettingsAction::ConfirmRecoveryKeySaved)
+        );
     }
 }

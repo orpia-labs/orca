@@ -66,6 +66,87 @@ pub struct MigratedLegacyDrawing {
     pub visible: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredAiThread {
+    pub account_scope: String,
+    pub id: String,
+    pub title: String,
+    pub symbol_hint: Option<String>,
+    pub timeframe_hint: Option<String>,
+    pub archived_at_ms: Option<i64>,
+    pub deleted_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub server_seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredAiMessage {
+    pub account_scope: String,
+    pub id: String,
+    pub thread_id: String,
+    pub role: String,
+    pub content: String,
+    pub thought: Option<String>,
+    pub calls_json: String,
+    pub attachments_json: String,
+    pub deleted_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub server_seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredAiAttachment {
+    pub account_scope: String,
+    pub media_id: String,
+    pub message_id: Option<String>,
+    pub mime_type: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub file_name: Option<String>,
+    pub chart_meta_json: Option<String>,
+    pub local_path: Option<String>,
+    pub upload_state: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredSyncKv {
+    pub account_scope: String,
+    pub key: String,
+    pub value_json: String,
+    pub updated_at_ms: i64,
+    pub server_version: i64,
+    pub server_seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SyncOutboxItem {
+    pub seq: i64,
+    pub account_scope: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub op: String,
+    pub payload_json: String,
+    pub attempts: i64,
+    pub next_retry_at_ms: i64,
+    pub last_error: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SyncMeta {
+    pub account_scope: String,
+    pub server_user_id: Option<String>,
+    pub device_id: String,
+    pub last_seq: i64,
+    pub last_synced_at_ms: Option<i64>,
+    pub vault_version: i64,
+    pub sync_base_url: Option<String>,
+}
+
 /// Thread-safe handle to the local SQLite database.
 pub struct Database {
     conn: Mutex<Connection>,
@@ -102,7 +183,7 @@ impl Database {
         Self::open_at(&legacy_path)
     }
 
-    /// Opens or creates a SQLite database at `path` with WAL mode and v1-v5 schema migrations.
+    /// Opens or creates a SQLite database at `path` with WAL mode and v1-v9 schema migrations.
     pub fn open_at(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -590,6 +671,743 @@ impl Database {
         Ok(())
     }
 
+    pub fn upsert_ai_thread(&self, thread: &StoredAiThread) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO ai_threads (
+                account_scope, id, title, symbol_hint, timeframe_hint,
+                archived_at_ms, deleted_at_ms, created_at_ms, updated_at_ms, server_seq
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(account_scope, id) DO UPDATE SET
+                title = excluded.title,
+                symbol_hint = excluded.symbol_hint,
+                timeframe_hint = excluded.timeframe_hint,
+                archived_at_ms = excluded.archived_at_ms,
+                deleted_at_ms = excluded.deleted_at_ms,
+                created_at_ms = excluded.created_at_ms,
+                updated_at_ms = excluded.updated_at_ms,
+                server_seq = excluded.server_seq
+             WHERE excluded.updated_at_ms > ai_threads.updated_at_ms
+                OR (excluded.updated_at_ms = ai_threads.updated_at_ms
+                    AND excluded.server_seq >= ai_threads.server_seq)",
+            params![
+                thread.account_scope,
+                thread.id,
+                thread.title,
+                thread.symbol_hint,
+                thread.timeframe_hint,
+                thread.archived_at_ms,
+                thread.deleted_at_ms,
+                thread.created_at_ms,
+                thread.updated_at_ms,
+                thread.server_seq,
+            ],
+        )
+        .map_err(|e| format!("failed to upsert ai_thread '{}': {e}", thread.id))?;
+        Ok(())
+    }
+
+    pub fn list_ai_threads(
+        &self,
+        account_scope: &str,
+        include_deleted: bool,
+    ) -> Result<Vec<StoredAiThread>, String> {
+        let conn = self.lock_conn()?;
+        let sql = if include_deleted {
+            "SELECT account_scope, id, title, symbol_hint, timeframe_hint,
+                    archived_at_ms, deleted_at_ms, created_at_ms, updated_at_ms, server_seq
+             FROM ai_threads
+             WHERE account_scope = ?1
+             ORDER BY updated_at_ms DESC, id ASC"
+        } else {
+            "SELECT account_scope, id, title, symbol_hint, timeframe_hint,
+                    archived_at_ms, deleted_at_ms, created_at_ms, updated_at_ms, server_seq
+             FROM ai_threads
+             WHERE account_scope = ?1 AND deleted_at_ms IS NULL
+             ORDER BY updated_at_ms DESC, id ASC"
+        };
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("failed to prepare list_ai_threads: {e}"))?;
+        let rows = stmt
+            .query_map(params![account_scope], |row| {
+                Ok(StoredAiThread {
+                    account_scope: row.get(0)?,
+                    id: row.get(1)?,
+                    title: row.get(2)?,
+                    symbol_hint: row.get(3)?,
+                    timeframe_hint: row.get(4)?,
+                    archived_at_ms: row.get(5)?,
+                    deleted_at_ms: row.get(6)?,
+                    created_at_ms: row.get(7)?,
+                    updated_at_ms: row.get(8)?,
+                    server_seq: row.get(9)?,
+                })
+            })
+            .map_err(|e| format!("failed to query ai_threads: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read ai_thread row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn soft_delete_ai_thread(
+        &self,
+        account_scope: &str,
+        thread_id: &str,
+        deleted_at_ms: i64,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE ai_threads
+             SET deleted_at_ms = COALESCE(deleted_at_ms, ?3),
+                 updated_at_ms = MAX(updated_at_ms, ?3)
+             WHERE account_scope = ?1 AND id = ?2",
+            params![account_scope, thread_id, deleted_at_ms],
+        )
+        .map_err(|e| format!("failed to soft-delete ai_thread '{thread_id}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn upsert_ai_message(&self, msg: &StoredAiMessage) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO ai_messages (
+                account_scope, id, thread_id, role, content, thought,
+                calls_json, attachments_json, deleted_at_ms, created_at_ms, server_seq
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(account_scope, id) DO UPDATE SET
+                thread_id = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.thread_id
+                    ELSE ai_messages.thread_id
+                END,
+                role = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.role
+                    ELSE ai_messages.role
+                END,
+                content = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.content
+                    ELSE ai_messages.content
+                END,
+                thought = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.thought
+                    ELSE ai_messages.thought
+                END,
+                calls_json = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.calls_json
+                    ELSE ai_messages.calls_json
+                END,
+                attachments_json = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.attachments_json
+                    ELSE ai_messages.attachments_json
+                END,
+                deleted_at_ms = COALESCE(ai_messages.deleted_at_ms, excluded.deleted_at_ms),
+                created_at_ms = CASE
+                    WHEN excluded.server_seq >= ai_messages.server_seq THEN excluded.created_at_ms
+                    ELSE ai_messages.created_at_ms
+                END,
+                server_seq = MAX(ai_messages.server_seq, excluded.server_seq)",
+            params![
+                msg.account_scope,
+                msg.id,
+                msg.thread_id,
+                msg.role,
+                msg.content,
+                msg.thought,
+                msg.calls_json,
+                msg.attachments_json,
+                msg.deleted_at_ms,
+                msg.created_at_ms,
+                msg.server_seq,
+            ],
+        )
+        .map_err(|e| format!("failed to upsert ai_message '{}': {e}", msg.id))?;
+        Ok(())
+    }
+
+    pub fn list_ai_messages(
+        &self,
+        account_scope: &str,
+        thread_id: &str,
+    ) -> Result<Vec<StoredAiMessage>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT account_scope, id, thread_id, role, content, thought,
+                        calls_json, attachments_json, deleted_at_ms, created_at_ms, server_seq
+                 FROM ai_messages
+                 WHERE account_scope = ?1 AND thread_id = ?2 AND deleted_at_ms IS NULL
+                 ORDER BY created_at_ms ASC, server_seq ASC, id ASC",
+            )
+            .map_err(|e| format!("failed to prepare list_ai_messages: {e}"))?;
+        let rows = stmt
+            .query_map(params![account_scope, thread_id], |row| {
+                Ok(StoredAiMessage {
+                    account_scope: row.get(0)?,
+                    id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    role: row.get(3)?,
+                    content: row.get(4)?,
+                    thought: row.get(5)?,
+                    calls_json: row.get(6)?,
+                    attachments_json: row.get(7)?,
+                    deleted_at_ms: row.get(8)?,
+                    created_at_ms: row.get(9)?,
+                    server_seq: row.get(10)?,
+                })
+            })
+            .map_err(|e| format!("failed to query ai_messages: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read ai_message row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn soft_delete_ai_message(
+        &self,
+        account_scope: &str,
+        message_id: &str,
+        deleted_at_ms: i64,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE ai_messages
+             SET deleted_at_ms = COALESCE(deleted_at_ms, ?3)
+             WHERE account_scope = ?1 AND id = ?2",
+            params![account_scope, message_id, deleted_at_ms],
+        )
+        .map_err(|e| format!("failed to soft-delete ai_message '{message_id}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn upsert_ai_attachment(&self, att: &StoredAiAttachment) -> Result<(), String> {
+        validate_upload_state(&att.upload_state)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO ai_attachments (
+                account_scope, media_id, message_id, mime_type, sha256,
+                size_bytes, width, height, file_name, chart_meta_json,
+                local_path, upload_state, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(account_scope, media_id) DO UPDATE SET
+                message_id = excluded.message_id,
+                mime_type = excluded.mime_type,
+                sha256 = excluded.sha256,
+                size_bytes = excluded.size_bytes,
+                width = excluded.width,
+                height = excluded.height,
+                file_name = excluded.file_name,
+                chart_meta_json = excluded.chart_meta_json,
+                local_path = excluded.local_path,
+                upload_state = excluded.upload_state,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                att.account_scope,
+                att.media_id,
+                att.message_id,
+                att.mime_type,
+                att.sha256,
+                att.size_bytes,
+                att.width,
+                att.height,
+                att.file_name,
+                att.chart_meta_json,
+                att.local_path,
+                att.upload_state,
+                att.created_at_ms,
+            ],
+        )
+        .map_err(|e| format!("failed to upsert ai_attachment '{}': {e}", att.media_id))?;
+        Ok(())
+    }
+
+    pub fn list_ai_attachments_for_message(
+        &self,
+        account_scope: &str,
+        message_id: &str,
+    ) -> Result<Vec<StoredAiAttachment>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT account_scope, media_id, message_id, mime_type, sha256,
+                        size_bytes, width, height, file_name, chart_meta_json,
+                        local_path, upload_state, created_at_ms
+                 FROM ai_attachments
+                 WHERE account_scope = ?1 AND message_id = ?2
+                 ORDER BY created_at_ms ASC, media_id ASC",
+            )
+            .map_err(|e| format!("failed to prepare list_ai_attachments_for_message: {e}"))?;
+        let rows = stmt
+            .query_map(params![account_scope, message_id], |row| {
+                Ok(StoredAiAttachment {
+                    account_scope: row.get(0)?,
+                    media_id: row.get(1)?,
+                    message_id: row.get(2)?,
+                    mime_type: row.get(3)?,
+                    sha256: row.get(4)?,
+                    size_bytes: row.get(5)?,
+                    width: row.get(6)?,
+                    height: row.get(7)?,
+                    file_name: row.get(8)?,
+                    chart_meta_json: row.get(9)?,
+                    local_path: row.get(10)?,
+                    upload_state: row.get(11)?,
+                    created_at_ms: row.get(12)?,
+                })
+            })
+            .map_err(|e| format!("failed to query ai_attachments: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read ai_attachment row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_ai_attachment_upload_state(
+        &self,
+        account_scope: &str,
+        media_id: &str,
+        upload_state: &str,
+    ) -> Result<(), String> {
+        validate_upload_state(upload_state)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE ai_attachments
+             SET upload_state = ?3
+             WHERE account_scope = ?1 AND media_id = ?2",
+            params![account_scope, media_id, upload_state],
+        )
+        .map_err(|e| format!("failed to update upload_state for '{media_id}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_sync_kv(
+        &self,
+        account_scope: &str,
+        key: &str,
+    ) -> Result<Option<StoredSyncKv>, String> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT account_scope, key, value_json, updated_at_ms, server_version, server_seq
+             FROM sync_kv_state
+             WHERE account_scope = ?1 AND key = ?2",
+            params![account_scope, key],
+            |row| {
+                Ok(StoredSyncKv {
+                    account_scope: row.get(0)?,
+                    key: row.get(1)?,
+                    value_json: row.get(2)?,
+                    updated_at_ms: row.get(3)?,
+                    server_version: row.get(4)?,
+                    server_seq: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("failed to read sync_kv_state '{key}': {e}"))
+    }
+
+    pub fn list_sync_kv(&self, account_scope: &str) -> Result<Vec<StoredSyncKv>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT account_scope, key, value_json, updated_at_ms, server_version, server_seq
+                 FROM sync_kv_state
+                 WHERE account_scope = ?1
+                 ORDER BY key ASC",
+            )
+            .map_err(|e| format!("failed to prepare list_sync_kv: {e}"))?;
+        let rows = stmt
+            .query_map(params![account_scope], |row| {
+                Ok(StoredSyncKv {
+                    account_scope: row.get(0)?,
+                    key: row.get(1)?,
+                    value_json: row.get(2)?,
+                    updated_at_ms: row.get(3)?,
+                    server_version: row.get(4)?,
+                    server_seq: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("failed to query sync_kv_state: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read sync_kv_state row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_sync_kv(&self, entry: &StoredSyncKv) -> Result<(), String> {
+        validate_sync_kv_entry(&entry.account_scope, &entry.key, &entry.value_json)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO sync_kv_state (
+                account_scope, key, value_json, updated_at_ms, server_version, server_seq
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_scope, key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at_ms = excluded.updated_at_ms,
+                server_version = excluded.server_version,
+                server_seq = excluded.server_seq
+             WHERE excluded.updated_at_ms >= sync_kv_state.updated_at_ms",
+            params![
+                entry.account_scope,
+                entry.key,
+                entry.value_json,
+                entry.updated_at_ms,
+                entry.server_version,
+                entry.server_seq,
+            ],
+        )
+        .map_err(|e| format!("failed to upsert sync_kv_state '{}': {e}", entry.key))?;
+        Ok(())
+    }
+
+    /// Projects `account_scope`'s allowlisted settings into `chart_settings`, deleting any
+    /// allowlisted key absent in `account_scope` while leaving non-allowlisted local keys intact.
+    pub fn apply_account_settings_projection(&self, account_scope: &str) -> Result<(), String> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start projection tx: {e}"))?;
+
+        let mut values = std::collections::HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT key, value_json FROM sync_kv_state WHERE account_scope = ?1")
+                .map_err(|e| format!("failed to prepare projection select: {e}"))?;
+            let rows = stmt
+                .query_map(params![account_scope], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| format!("failed to query sync_kv_state for projection: {e}"))?;
+            for row in rows {
+                let (k, v) =
+                    row.map_err(|e| format!("failed to read projection row: {e}"))?;
+                values.insert(k, v);
+            }
+        }
+
+        for key in orca_sync_protocol::SETTINGS_ALLOWLIST {
+            if let Some(value_json) = values.get(key) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                    params![key, value_json],
+                )
+                .map_err(|e| format!("failed to project setting '{key}': {e}"))?;
+            } else {
+                tx.execute("DELETE FROM chart_settings WHERE key = ?1", params![key])
+                    .map_err(|e| format!("failed to clear absent setting '{key}': {e}"))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("failed to commit projection tx: {e}"))
+    }
+
+    pub fn enqueue_sync_outbox(
+        &self,
+        account_scope: &str,
+        entity_type: &str,
+        entity_id: &str,
+        op: &str,
+        payload_json: &str,
+        created_at_ms: i64,
+    ) -> Result<i64, String> {
+        if !matches!(
+            entity_type,
+            "vault" | "setting" | "ai_thread" | "ai_message" | "media_upload"
+        ) {
+            return Err(format!("Invalid sync outbox entity_type '{entity_type}'"));
+        }
+        if !matches!(op, "upsert" | "delete") {
+            return Err(format!("Invalid sync outbox op '{op}'"));
+        }
+        if entity_type == "setting" {
+            if !orca_sync_protocol::settings::is_allowlisted_setting_key(entity_id) {
+                return Err("Setting key is not allowlisted for sync".to_string());
+            }
+            if op == "upsert" {
+                validate_setting_outbox_payload(entity_id, payload_json)?;
+            }
+        }
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO sync_outbox (
+                account_scope, entity_type, entity_id, op, payload_json,
+                attempts, next_retry_at_ms, last_error, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, NULL, ?6)",
+            params![account_scope, entity_type, entity_id, op, payload_json, created_at_ms],
+        )
+        .map_err(|e| format!("failed to enqueue sync_outbox item: {e}"))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_pending_outbox(
+        &self,
+        account_scope: &str,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<SyncOutboxItem>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let capped = i64::try_from(limit).unwrap_or(i64::MAX);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, account_scope, entity_type, entity_id, op, payload_json,
+                        attempts, next_retry_at_ms, last_error, created_at_ms
+                 FROM sync_outbox
+                 WHERE account_scope = ?1 AND next_retry_at_ms <= ?2
+                 ORDER BY seq ASC
+                 LIMIT ?3",
+            )
+            .map_err(|e| format!("failed to prepare list_pending_outbox: {e}"))?;
+        let rows = stmt
+            .query_map(params![account_scope, now_ms, capped], |row| {
+                Ok(SyncOutboxItem {
+                    seq: row.get(0)?,
+                    account_scope: row.get(1)?,
+                    entity_type: row.get(2)?,
+                    entity_id: row.get(3)?,
+                    op: row.get(4)?,
+                    payload_json: row.get(5)?,
+                    attempts: row.get(6)?,
+                    next_retry_at_ms: row.get(7)?,
+                    last_error: row.get(8)?,
+                    created_at_ms: row.get(9)?,
+                })
+            })
+            .map_err(|e| format!("failed to query sync_outbox: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read sync_outbox row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_outbox_done(&self, seq: i64) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM sync_outbox WHERE seq = ?1", params![seq])
+            .map_err(|e| format!("failed to delete sync_outbox seq {seq}: {e}"))?;
+        Ok(())
+    }
+
+    pub fn mark_outbox_retry(
+        &self,
+        seq: i64,
+        next_retry_at_ms: i64,
+        err: &str,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_outbox
+             SET attempts = attempts + 1,
+                 next_retry_at_ms = ?2,
+                 last_error = ?3
+             WHERE seq = ?1",
+            params![seq, next_retry_at_ms, err],
+        )
+        .map_err(|e| format!("failed to update sync_outbox retry seq {seq}: {e}"))?;
+        Ok(())
+    }
+
+    pub fn count_pending_outbox(&self, account_scope: &str) -> Result<i64, String> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM sync_outbox WHERE account_scope = ?1",
+            params![account_scope],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("failed to count pending outbox items: {e}"))
+    }
+
+    pub fn get_or_create_sync_meta(&self, account_scope: &str) -> Result<SyncMeta, String> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start sync_meta tx: {e}"))?;
+
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT account_scope, server_user_id, device_id, last_seq,
+                        last_synced_at_ms, vault_version, sync_base_url
+                 FROM sync_meta
+                 WHERE account_scope = ?1",
+                params![account_scope],
+                |row| {
+                    Ok(SyncMeta {
+                        account_scope: row.get(0)?,
+                        server_user_id: row.get(1)?,
+                        device_id: row.get(2)?,
+                        last_seq: row.get(3)?,
+                        last_synced_at_ms: row.get(4)?,
+                        vault_version: row.get(5)?,
+                        sync_base_url: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("failed to query sync_meta for '{account_scope}': {e}"))?
+        {
+            tx.commit()
+                .map_err(|e| format!("failed to commit sync_meta read tx: {e}"))?;
+            return Ok(existing);
+        }
+
+        // Reuse the installation's persisted device_id across accounts on the same desktop.
+        let device_id = tx
+            .query_row("SELECT device_id FROM sync_meta LIMIT 1", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(|e| format!("failed to read existing device_id: {e}"))?
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+        let meta = SyncMeta {
+            account_scope: account_scope.to_string(),
+            server_user_id: None,
+            device_id,
+            last_seq: 0,
+            last_synced_at_ms: None,
+            vault_version: 0,
+            sync_base_url: None,
+        };
+        tx.execute(
+            "INSERT INTO sync_meta (
+                account_scope, server_user_id, device_id, last_seq,
+                last_synced_at_ms, vault_version, sync_base_url
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                meta.account_scope,
+                meta.server_user_id,
+                meta.device_id,
+                meta.last_seq,
+                meta.last_synced_at_ms,
+                meta.vault_version,
+                meta.sync_base_url,
+            ],
+        )
+        .map_err(|e| format!("failed to insert sync_meta for '{account_scope}': {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("failed to commit sync_meta create tx: {e}"))?;
+        Ok(meta)
+    }
+
+    pub fn update_sync_meta(&self, meta: &SyncMeta) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO sync_meta (
+                account_scope, server_user_id, device_id, last_seq,
+                last_synced_at_ms, vault_version, sync_base_url
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(account_scope) DO UPDATE SET
+                server_user_id = excluded.server_user_id,
+                device_id = excluded.device_id,
+                last_seq = excluded.last_seq,
+                last_synced_at_ms = excluded.last_synced_at_ms,
+                vault_version = excluded.vault_version,
+                sync_base_url = excluded.sync_base_url",
+            params![
+                meta.account_scope,
+                meta.server_user_id,
+                meta.device_id,
+                meta.last_seq,
+                meta.last_synced_at_ms,
+                meta.vault_version,
+                meta.sync_base_url,
+            ],
+        )
+        .map_err(|e| format!("failed to update sync_meta for '{}': {e}", meta.account_scope))?;
+        Ok(())
+    }
+
+    pub fn set_sync_base_url_meta(
+        &self,
+        account_scope: &str,
+        sync_base_url: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta SET sync_base_url = ?2 WHERE account_scope = ?1",
+            params![account_scope, sync_base_url],
+        )
+        .map_err(|e| format!("failed to update sync_base_url for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_vault_version_meta(
+        &self,
+        account_scope: &str,
+        vault_version: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta SET vault_version = ?2 WHERE account_scope = ?1",
+            params![account_scope, vault_version],
+        )
+        .map_err(|e| format!("failed to update vault_version for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_cursor_meta(
+        &self,
+        account_scope: &str,
+        last_seq: i64,
+        last_synced_at_ms: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta
+             SET last_seq = MAX(last_seq, ?2),
+                 last_synced_at_ms = ?3
+             WHERE account_scope = ?1",
+            params![account_scope, last_seq, last_synced_at_ms],
+        )
+        .map_err(|e| format!("failed to update sync cursor for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_bootstrap_meta(
+        &self,
+        account_scope: &str,
+        server_user_id: &str,
+        last_seq: i64,
+        last_synced_at_ms: i64,
+        vault_version: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta
+             SET server_user_id = ?2,
+                 last_seq = MAX(last_seq, ?3),
+                 last_synced_at_ms = ?4,
+                 vault_version = ?5
+             WHERE account_scope = ?1",
+            params![
+                account_scope,
+                server_user_id,
+                last_seq,
+                last_synced_at_ms,
+                vault_version
+            ],
+        )
+        .map_err(|e| format!("failed to update bootstrap sync_meta for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn with_conn<F, R>(&self, f: F) -> Result<R, String>
     where
         F: FnOnce(&mut Connection) -> Result<R, String>,
@@ -692,8 +1510,115 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
     if current_version < 8 {
         migrate_v8(conn)?;
     }
+    if current_version < 9 {
+        migrate_v9(conn)?;
+    }
 
     Ok(())
+}
+
+fn validate_upload_state(upload_state: &str) -> Result<(), String> {
+    if matches!(
+        upload_state,
+        "local_only" | "uploading" | "uploaded" | "failed"
+    ) {
+        Ok(())
+    } else {
+        Err(format!("Invalid attachment upload_state '{upload_state}'"))
+    }
+}
+
+fn scan_forbidden_secret_keys(value: &serde_json::Value) -> Result<(), String> {
+    const FORBIDDEN: [&str; 7] = [
+        "apikey",
+        "secret",
+        "token",
+        "password",
+        "credential",
+        "privatekey",
+        "authorization",
+    ];
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let normalized: String = k
+                    .chars()
+                    .filter(|c| *c != '_' && *c != '-')
+                    .flat_map(|c| c.to_lowercase())
+                    .collect();
+                if let Some(matched) = FORBIDDEN.iter().find(|p| normalized.contains(**p)) {
+                    return Err(format!(
+                        "Setting payload contains forbidden secret field matching '{matched}'"
+                    ));
+                }
+                scan_forbidden_secret_keys(v)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scan_forbidden_secret_keys(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_sync_kv_entry(account_scope: &str, key: &str, value_json: &str) -> Result<(), String> {
+    if !orca_sync_protocol::settings::is_allowlisted_setting_key(key) {
+        return Err("Setting key is not allowlisted for sync".to_string());
+    }
+    if account_scope == "local" {
+        if value_json.len() > orca_sync_protocol::MAX_SETTINGS_BYTES {
+            return Err(format!(
+                "Setting payload exceeds maximum size of {} bytes",
+                orca_sync_protocol::MAX_SETTINGS_BYTES
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(value_json)
+            .map_err(|_| "Setting payload must be valid JSON".to_string())?;
+        // Local snapshots retain device-local provider fields (baseUrl/model/protocol/insecureHttpOrigin)
+        // so sign-out restores full local AI config, while still blocking secret fields.
+        scan_forbidden_secret_keys(&parsed)
+    } else {
+        orca_sync_protocol::settings::validate_setting_payload(key, value_json)
+    }
+}
+
+fn validate_setting_outbox_payload(key: &str, payload_json: &str) -> Result<(), String> {
+    const ALLOWED_WRAPPER_KEYS: [&str; 4] = ["valueJson", "updatedAtMs", "originDeviceId", "key"];
+
+    if payload_json.len() > orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES {
+        return Err(format!(
+            "Setting outbox payload exceeds maximum size of {} bytes",
+            orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES
+        ));
+    }
+
+    if let Ok(ref parsed @ serde_json::Value::Object(ref map)) =
+        serde_json::from_str::<serde_json::Value>(payload_json)
+    {
+        if map.contains_key("valueJson") {
+            let value_json = map
+                .get("valueJson")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Setting outbox wrapper valueJson must be a string".to_string())?;
+            if map
+                .keys()
+                .any(|k| !ALLOWED_WRAPPER_KEYS.contains(&k.as_str()))
+            {
+                return Err("Setting outbox wrapper contains unexpected field".to_string());
+            }
+            if let Some(wrapper_key) = map.get("key") {
+                if wrapper_key.as_str() != Some(key) {
+                    return Err("Setting outbox wrapper key does not match entity_id".to_string());
+                }
+            }
+            scan_forbidden_secret_keys(parsed)?;
+            return orca_sync_protocol::settings::validate_setting_payload(key, value_json);
+        }
+    }
+    orca_sync_protocol::settings::validate_setting_payload(key, payload_json)
 }
 
 fn map_kline_drawing_tool(raw_type: &str) -> Option<&'static str> {
@@ -1257,6 +2182,104 @@ fn migrate_v8(conn: &mut Connection) -> Result<(), String> {
         .map_err(|e| format!("failed to commit v8 migration: {e}"))
 }
 
+fn migrate_v9(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("failed to start v9 migration transaction: {e}"))?;
+
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_threads (
+            account_scope TEXT NOT NULL,
+            id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            symbol_hint TEXT,
+            timeframe_hint TEXT,
+            archived_at_ms INTEGER,
+            deleted_at_ms INTEGER,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            server_seq INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_scope, id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_ai_threads_updated
+            ON ai_threads (account_scope, updated_at_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS ai_messages (
+            account_scope TEXT NOT NULL,
+            id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            thought TEXT,
+            calls_json TEXT NOT NULL DEFAULT '[]',
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            deleted_at_ms INTEGER,
+            created_at_ms INTEGER NOT NULL,
+            server_seq INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_scope, id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_ai_messages_thread
+            ON ai_messages (account_scope, thread_id, created_at_ms ASC, server_seq ASC);
+
+        CREATE TABLE IF NOT EXISTS ai_attachments (
+            account_scope TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            message_id TEXT,
+            mime_type TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            width INTEGER,
+            height INTEGER,
+            file_name TEXT,
+            chart_meta_json TEXT,
+            local_path TEXT,
+            upload_state TEXT NOT NULL DEFAULT 'local_only',
+            created_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (account_scope, media_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_kv_state (
+            account_scope TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            server_version INTEGER NOT NULL DEFAULT 0,
+            server_seq INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_scope, key)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_outbox (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_scope TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            op TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_retry_at_ms INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending
+            ON sync_outbox (account_scope, next_retry_at_ms ASC, seq ASC);
+
+        CREATE TABLE IF NOT EXISTS sync_meta (
+            account_scope TEXT PRIMARY KEY,
+            server_user_id TEXT,
+            device_id TEXT NOT NULL,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            last_synced_at_ms INTEGER,
+            vault_version INTEGER NOT NULL DEFAULT 0,
+            sync_base_url TEXT
+        );",
+    )
+    .map_err(|e| format!("failed to execute v9 sync platform migration: {e}"))?;
+
+    set_schema_version(&tx, 9)?;
+    tx.commit()
+        .map_err(|e| format!("failed to commit v9 migration: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1285,15 +2308,18 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_creates_all_16_tables_and_reaches_schema_version_8() {
+    fn fresh_db_creates_all_22_tables_and_reaches_schema_version_9() {
         let dir = TempDirGuard::new("orca-db-fresh");
         let paths = dir.paths();
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
 
-        assert_eq!(db.schema_version().expect("schema_version"), 8);
+        assert_eq!(db.schema_version().expect("schema_version"), 9);
 
         let tables = db.list_tables().expect("list_tables");
         let expected_tables = [
+            "ai_attachments",
+            "ai_messages",
+            "ai_threads",
             "alerts",
             "candle_cache",
             "chart_layouts",
@@ -1308,6 +2334,9 @@ mod tests {
             "market_memory_episodes",
             "paper_accounts",
             "schema_version",
+            "sync_kv_state",
+            "sync_meta",
+            "sync_outbox",
             "user_profile",
             "watchlists",
         ];
@@ -1319,8 +2348,8 @@ mod tests {
         }
         assert_eq!(
             tables.len(),
-            16,
-            "expected exactly 16 tables, got {tables:?}"
+            22,
+            "expected exactly 22 tables, got {tables:?}"
         );
 
         let conn = db.conn.lock().expect("lock db");
@@ -1379,7 +2408,7 @@ mod tests {
             std::fs::read(paths.legacy_db_path()).expect("read legacy db bytes before");
 
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
-        assert_eq!(db.schema_version().expect("schema_version"), 8);
+        assert_eq!(db.schema_version().expect("schema_version"), 9);
         assert_eq!(
             db.get_setting("legacy_pref").expect("get legacy_pref"),
             Some("\"enabled\"".to_string())
@@ -1418,7 +2447,7 @@ mod tests {
 
         let db = Database::open_isolated(&paths)
             .expect("open_isolated should recover cleanly from corrupt legacy header");
-        assert_eq!(db.schema_version().expect("schema_version"), 8);
+        assert_eq!(db.schema_version().expect("schema_version"), 9);
         assert_eq!(
             std::fs::read(paths.legacy_db_path()).expect("read legacy db"),
             bad_bytes,
@@ -1436,7 +2465,7 @@ mod tests {
 
         let db2 = Database::open_isolated(&paths2)
             .expect("open_isolated should recover cleanly when quick_check fails");
-        assert_eq!(db2.schema_version().expect("schema_version"), 8);
+        assert_eq!(db2.schema_version().expect("schema_version"), 9);
         assert_eq!(
             std::fs::read(paths2.legacy_db_path()).expect("read corrupt-body legacy db"),
             fake_sqlite,
@@ -1501,10 +2530,10 @@ mod tests {
             .unwrap();
         }
 
-        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v8");
-        assert_eq!(db.schema_version().expect("schema_version"), 8);
+        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v9");
+        assert_eq!(db.schema_version().expect("schema_version"), 9);
         let tables = db.list_tables().expect("tables");
-        assert_eq!(tables.len(), 16);
+        assert_eq!(tables.len(), 22);
         assert!(tables.iter().any(|t| t == "econ_blobs"));
 
         let migrated = db
@@ -1542,7 +2571,7 @@ mod tests {
     fn db_crud_roundtrips_drawings_indicators_alerts_paper_account_and_layouts() {
         let dir = TempDirGuard::new("orca-db-crud");
         let db = Database::open_isolated(&dir.paths()).expect("open isolated");
-        assert_eq!(db.schema_version().expect("v8"), 8);
+        assert_eq!(db.schema_version().expect("v9"), 9);
 
         db.save_egui_drawings_json("BTCUSDT_PERP", r#"{"drawings":[1]}"#)
             .expect("save drawings");
@@ -1689,5 +2718,677 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM candle_cache", [], |r| r.get(0))
             .expect("count candle_cache");
         assert_eq!(count, 48);
+    }
+
+    #[test]
+    fn test_migrate_v8_to_v9_preserves_existing_tables() {
+        let dir = TempDirGuard::new("orca-db-v8-to-v9");
+        let v8_path = dir.path.join("manual-v8.db");
+        {
+            let mut conn = Connection::open(&v8_path).expect("open manual v8");
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+            migrate_v1(&mut conn).unwrap();
+            migrate_v2(&mut conn).unwrap();
+            migrate_v3(&mut conn).unwrap();
+            migrate_v4(&mut conn).unwrap();
+            migrate_v5(&mut conn).unwrap();
+            migrate_v6(&mut conn).unwrap();
+            migrate_v7(&mut conn).unwrap();
+            migrate_v8(&mut conn).unwrap();
+
+            conn.execute(
+                "INSERT INTO econ_datasets (
+                    account_scope, dataset_id, provider_id, title, schema_version,
+                    dataset_version, latest_seq, observation_count, checksum_sha256,
+                    frequency, license_name, attribution_text, delay_disclosure,
+                    last_modified_at, size_bytes, updated_at
+                 ) VALUES (
+                    'public', 'wb_macro', 'world_bank', 'Macro Core', 1,
+                    3, 42, 100, 'abc123',
+                    'annual', 'CC-BY-4.0', 'World Bank', 'delayed',
+                    '2026-12-01T00:00:00Z', 4096, '2026-12-01T00:00:00Z'
+                 )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                params!["orca_theme", "\"obsidian\""],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                params!["device_local_only", "true"],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open_at(&v8_path).expect("upgrade v8 -> v9");
+        assert_eq!(db.schema_version().expect("schema_version"), 9);
+
+        let tables = db.list_tables().expect("list_tables");
+        for table in [
+            "ai_attachments",
+            "ai_messages",
+            "ai_threads",
+            "sync_kv_state",
+            "sync_meta",
+            "sync_outbox",
+        ] {
+            assert!(
+                tables.iter().any(|t| t == table),
+                "missing v9 table {table} in {tables:?}"
+            );
+        }
+        assert_eq!(tables.len(), 22, "expected 22 tables, got {tables:?}");
+
+        assert_eq!(
+            db.get_setting("orca_theme").expect("read orca_theme"),
+            Some("\"obsidian\"".to_string())
+        );
+        assert_eq!(
+            db.get_setting("device_local_only")
+                .expect("read device_local_only"),
+            Some("true".to_string())
+        );
+
+        let conn = db.lock_conn().expect("lock db");
+        let (title, version, count): (String, i64, i64) = conn
+            .query_row(
+                "SELECT title, dataset_version, observation_count
+                 FROM econ_datasets
+                 WHERE account_scope = 'public' AND dataset_id = 'wb_macro'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("existing econ_datasets row preserved");
+        assert_eq!(title, "Macro Core");
+        assert_eq!(version, 3);
+        assert_eq!(count, 100);
+
+        for index in [
+            "idx_local_ai_threads_updated",
+            "idx_local_ai_messages_thread",
+            "idx_sync_outbox_pending",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    params![index],
+                    |row| row.get(0),
+                )
+                .expect("check index");
+            assert_eq!(exists, 1, "missing index {index}");
+        }
+    }
+
+    #[test]
+    fn test_account_switch_isolates_settings_and_vault_keyring() {
+        let dir = TempDirGuard::new("orca-db-account-isolation");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        // Device-local non-allowlisted key must survive all account switches.
+        db.set_setting("device_local_window_state", r#"{"maximized":true}"#)
+            .expect("set non-allowlisted key");
+
+        // Reject non-allowlisted keys and secret fields in sync_kv_state.
+        assert!(db
+            .upsert_sync_kv(&StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "not_in_allowlist".into(),
+                value_json: "true".into(),
+                updated_at_ms: 100,
+                server_version: 1,
+                server_seq: 1,
+            })
+            .is_err());
+        assert!(db
+            .upsert_sync_kv(&StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "orca_ai_agent_config_v1".into(),
+                value_json: r#"{"temperature":0.2,"apiKey":"sk-leak"}"#.into(),
+                updated_at_ms: 100,
+                server_version: 1,
+                server_seq: 1,
+            })
+            .is_err());
+        assert!(db
+            .upsert_sync_kv(&StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "orca_ai_agent_config_v1".into(),
+                value_json: r#"{"temperature":0.2,"baseUrl":"https://provider.example/v1"}"#.into(),
+                updated_at_ms: 100,
+                server_version: 1,
+                server_seq: 1,
+            })
+            .is_err());
+
+        let local_ai = r#"{"baseUrl":"http://192.168.1.5:8080/v1","model":"local-m","protocol":"chat","temperature":0.1,"insecureHttpOrigin":"http://192.168.1.5:8080","customSystemPrompt":"local prompt"}"#;
+        let acct_a_ai = orca_sync_protocol::settings::sanitize_ai_config_for_sync(
+            r#"{"baseUrl":"https://a.example/v1","temperature":0.4,"customSystemPrompt":"account A prompt","apiKey":"sk-dropped"}"#,
+        )
+        .expect("sanitize A ai config");
+        let acct_b_ai = orca_sync_protocol::settings::sanitize_ai_config_for_sync(
+            r#"{"temperature":0.8,"customSystemPrompt":"account B prompt"}"#,
+        )
+        .expect("sanitize B ai config");
+
+        for entry in [
+            StoredSyncKv {
+                account_scope: "local".into(),
+                key: "orca_watchlist_groups_v1".into(),
+                value_json: r#"[{"name":"Local","symbols":["BTCUSDT"]}]"#.into(),
+                updated_at_ms: 10,
+                server_version: 0,
+                server_seq: 0,
+            },
+            StoredSyncKv {
+                account_scope: "local".into(),
+                key: "orca_ai_agent_config_v1".into(),
+                value_json: local_ai.into(),
+                updated_at_ms: 10,
+                server_version: 0,
+                server_seq: 0,
+            },
+            StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "orca_watchlist_groups_v1".into(),
+                value_json: r#"[{"name":"Alpha A","symbols":["XAUUSD"]}]"#.into(),
+                updated_at_ms: 20,
+                server_version: 1,
+                server_seq: 5,
+            },
+            StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "orca_ai_agent_config_v1".into(),
+                value_json: acct_a_ai.clone(),
+                updated_at_ms: 20,
+                server_version: 1,
+                server_seq: 6,
+            },
+            StoredSyncKv {
+                account_scope: "acct:aaa".into(),
+                key: "orca_theme".into(),
+                value_json: r#""midnight""#.into(),
+                updated_at_ms: 20,
+                server_version: 1,
+                server_seq: 7,
+            },
+            StoredSyncKv {
+                account_scope: "acct:bbb".into(),
+                key: "orca_watchlist_groups_v1".into(),
+                value_json: r#"[{"name":"Beta B","symbols":["ETHUSDT"]}]"#.into(),
+                updated_at_ms: 30,
+                server_version: 2,
+                server_seq: 9,
+            },
+            StoredSyncKv {
+                account_scope: "acct:bbb".into(),
+                key: "orca_ai_agent_config_v1".into(),
+                value_json: acct_b_ai.clone(),
+                updated_at_ms: 30,
+                server_version: 2,
+                server_seq: 10,
+            },
+        ] {
+            db.upsert_sync_kv(&entry).expect("upsert_sync_kv");
+        }
+
+        assert_eq!(db.list_sync_kv("acct:aaa").unwrap().len(), 3);
+        assert_eq!(
+            db.get_sync_kv("acct:aaa", "orca_theme")
+                .unwrap()
+                .unwrap()
+                .value_json,
+            r#""midnight""#
+        );
+
+        // Switch to Account A.
+        db.apply_account_settings_projection("acct:aaa")
+            .expect("project A");
+        assert_eq!(
+            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            Some(r#"[{"name":"Alpha A","symbols":["XAUUSD"]}]"#)
+        );
+        assert_eq!(
+            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            Some(acct_a_ai.as_str())
+        );
+        assert_eq!(
+            db.get_setting("orca_theme").unwrap().as_deref(),
+            Some(r#""midnight""#)
+        );
+        assert_eq!(
+            db.get_setting("device_local_window_state").unwrap().as_deref(),
+            Some(r#"{"maximized":true}"#)
+        );
+
+        // Sign out -> restore "local" and delete allowlisted keys absent in "local".
+        db.apply_account_settings_projection("local")
+            .expect("project local");
+        assert_eq!(
+            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            Some(r#"[{"name":"Local","symbols":["BTCUSDT"]}]"#)
+        );
+        assert_eq!(
+            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            Some(local_ai)
+        );
+        assert_eq!(db.get_setting("orca_theme").unwrap(), None);
+        assert_eq!(
+            db.get_setting("device_local_window_state").unwrap().as_deref(),
+            Some(r#"{"maximized":true}"#)
+        );
+
+        // Switch to Account B -> zero A data.
+        db.apply_account_settings_projection("acct:bbb")
+            .expect("project B");
+        assert_eq!(
+            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            Some(r#"[{"name":"Beta B","symbols":["ETHUSDT"]}]"#)
+        );
+        assert_eq!(
+            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            Some(acct_b_ai.as_str())
+        );
+        assert_eq!(db.get_setting("orca_theme").unwrap(), None);
+
+        // AI threads & messages strictly isolate account_scope.
+        let thread_a = StoredAiThread {
+            account_scope: "acct:aaa".into(),
+            id: "thr-1".into(),
+            title: "Account A Thread".into(),
+            symbol_hint: Some("XAUUSD".into()),
+            timeframe_hint: Some("1h".into()),
+            archived_at_ms: None,
+            deleted_at_ms: None,
+            created_at_ms: 1000,
+            updated_at_ms: 2000,
+            server_seq: 11,
+        };
+        let thread_b = StoredAiThread {
+            account_scope: "acct:bbb".into(),
+            id: "thr-1".into(),
+            title: "Account B Thread".into(),
+            symbol_hint: Some("ETHUSDT".into()),
+            timeframe_hint: Some("15m".into()),
+            archived_at_ms: None,
+            deleted_at_ms: None,
+            created_at_ms: 1000,
+            updated_at_ms: 3000,
+            server_seq: 12,
+        };
+        db.upsert_ai_thread(&thread_a).unwrap();
+        db.upsert_ai_thread(&thread_b).unwrap();
+        assert_eq!(db.list_ai_threads("acct:aaa", false).unwrap(), vec![thread_a.clone()]);
+        assert_eq!(db.list_ai_threads("acct:bbb", false).unwrap(), vec![thread_b.clone()]);
+        assert!(db.list_ai_threads("local", false).unwrap().is_empty());
+
+        db.soft_delete_ai_thread("acct:aaa", "thr-1", 4000).unwrap();
+        assert!(db.list_ai_threads("acct:aaa", false).unwrap().is_empty());
+        assert_eq!(db.list_ai_threads("acct:aaa", true).unwrap()[0].deleted_at_ms, Some(4000));
+        assert_eq!(db.list_ai_threads("acct:bbb", false).unwrap().len(), 1);
+
+        let msg_a1 = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-1".into(),
+            role: "user".into(),
+            content: "secret A question".into(),
+            thought: None,
+            calls_json: "[]".into(),
+            attachments_json: "[]".into(),
+            deleted_at_ms: None,
+            created_at_ms: 1001,
+            server_seq: 20,
+        };
+        let msg_a2 = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-2".into(),
+            thread_id: "thr-1".into(),
+            role: "assistant".into(),
+            content: "secret A reply".into(),
+            thought: Some("reasoning".into()),
+            calls_json: "[]".into(),
+            attachments_json: "[]".into(),
+            deleted_at_ms: None,
+            created_at_ms: 1001,
+            server_seq: 21,
+        };
+        let msg_b = StoredAiMessage {
+            account_scope: "acct:bbb".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-1".into(),
+            role: "user".into(),
+            content: "B question".into(),
+            thought: None,
+            calls_json: "[]".into(),
+            attachments_json: "[]".into(),
+            deleted_at_ms: None,
+            created_at_ms: 1002,
+            server_seq: 22,
+        };
+        db.upsert_ai_message(&msg_a2).unwrap();
+        db.upsert_ai_message(&msg_a1).unwrap();
+        db.upsert_ai_message(&msg_b).unwrap();
+        assert_eq!(
+            db.list_ai_messages("acct:aaa", "thr-1").unwrap(),
+            vec![msg_a1.clone(), msg_a2.clone()]
+        );
+        assert_eq!(
+            db.list_ai_messages("acct:bbb", "thr-1").unwrap(),
+            vec![msg_b.clone()]
+        );
+        db.soft_delete_ai_message("acct:aaa", "msg-1", 5000).unwrap();
+        assert_eq!(
+            db.list_ai_messages("acct:aaa", "thr-1").unwrap(),
+            vec![msg_a2]
+        );
+        assert_eq!(db.list_ai_messages("acct:bbb", "thr-1").unwrap(), vec![msg_b]);
+
+        // Attachments isolated by account_scope.
+        let att_a = StoredAiAttachment {
+            account_scope: "acct:aaa".into(),
+            media_id: "media-1".into(),
+            message_id: Some("msg-1".into()),
+            mime_type: "image/webp".into(),
+            sha256: "deadbeef".into(),
+            size_bytes: 1234,
+            width: Some(1280),
+            height: Some(720),
+            file_name: Some("chart.webp".into()),
+            chart_meta_json: None,
+            local_path: Some("media-1.webp".into()),
+            upload_state: "local_only".into(),
+            created_at_ms: 1001,
+        };
+        db.upsert_ai_attachment(&att_a).unwrap();
+        assert!(db
+            .list_ai_attachments_for_message("acct:bbb", "msg-1")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.list_ai_attachments_for_message("acct:aaa", "msg-1").unwrap(),
+            vec![att_a]
+        );
+        db.update_ai_attachment_upload_state("acct:aaa", "media-1", "uploaded")
+            .unwrap();
+        assert_eq!(
+            db.list_ai_attachments_for_message("acct:aaa", "msg-1").unwrap()[0].upload_state,
+            "uploaded"
+        );
+        assert!(db
+            .update_ai_attachment_upload_state("acct:aaa", "media-1", "invalid_state")
+            .is_err());
+
+        // Outbox FIFO, retry, done, and account isolation.
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "not_allowed",
+                "upsert",
+                "{}",
+                1000
+            )
+            .is_err());
+        let seq1 = db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "media_upload",
+                "media-1",
+                "upsert",
+                r#"{"mediaId":"media-1"}"#,
+                1000,
+            )
+            .unwrap();
+        let seq2 = db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "ai_message",
+                "msg-1",
+                "upsert",
+                r#"{"id":"msg-1"}"#,
+                1001,
+            )
+            .unwrap();
+        assert_eq!(db.count_pending_outbox("acct:aaa").unwrap(), 2);
+        assert_eq!(db.count_pending_outbox("acct:bbb").unwrap(), 0);
+        let pending = db.list_pending_outbox("acct:aaa", 2000, 10).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].seq, seq1);
+        assert_eq!(pending[1].seq, seq2);
+
+        db.mark_outbox_retry(seq1, 5000, "offline").unwrap();
+        let ready_now = db.list_pending_outbox("acct:aaa", 2000, 10).unwrap();
+        assert_eq!(ready_now.len(), 1);
+        assert_eq!(ready_now[0].seq, seq2);
+        let ready_later = db.list_pending_outbox("acct:aaa", 5000, 10).unwrap();
+        assert_eq!(ready_later.len(), 2);
+        assert_eq!(ready_later[0].seq, seq1);
+        assert_eq!(ready_later[0].attempts, 1);
+        assert_eq!(ready_later[0].last_error.as_deref(), Some("offline"));
+
+        db.mark_outbox_done(seq1).unwrap();
+        assert_eq!(db.count_pending_outbox("acct:aaa").unwrap(), 1);
+
+        // sync_meta shares device_id across accounts while isolating cursor state.
+        let mut meta_a = db.get_or_create_sync_meta("acct:aaa").unwrap();
+        let meta_b = db.get_or_create_sync_meta("acct:bbb").unwrap();
+        assert_eq!(meta_a.device_id, meta_b.device_id);
+        meta_a.server_user_id = Some("uid-aaa".into());
+        meta_a.last_seq = 42;
+        meta_a.last_synced_at_ms = Some(9999);
+        meta_a.vault_version = 3;
+        meta_a.sync_base_url = Some("https://sync.example".into());
+        db.update_sync_meta(&meta_a).unwrap();
+
+        let reloaded_a = db.get_or_create_sync_meta("acct:aaa").unwrap();
+        let reloaded_b = db.get_or_create_sync_meta("acct:bbb").unwrap();
+        assert_eq!(reloaded_a, meta_a);
+        assert_eq!(reloaded_b.server_user_id, None);
+        assert_eq!(reloaded_b.last_seq, 0);
+        assert_eq!(reloaded_b.vault_version, 0);
+    }
+
+    #[test]
+    fn test_setting_outbox_wrapper_rejects_extra_secret_and_oversized_fields() {
+        let dir = TempDirGuard::new("orca-db-outbox-wrapper");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        // Valid wrapper passes.
+        let valid_wrapper = serde_json::json!({
+            "valueJson": r#"{"temperature":0.5}"#,
+            "updatedAtMs": 1234,
+            "originDeviceId": "dev-1",
+            "key": "orca_ai_agent_config_v1"
+        })
+        .to_string();
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                &valid_wrapper,
+                1000,
+            )
+            .is_ok());
+
+        // Wrapper containing sibling secret field must be rejected.
+        let secret_sibling = r#"{"valueJson":"{\"temperature\":0.5}","apiKey":"sk-secret"}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                secret_sibling,
+                1001,
+            )
+            .is_err());
+
+        // Wrapper containing unexpected non-secret sibling field must be rejected.
+        let unknown_sibling =
+            r#"{"valueJson":"{\"temperature\":0.5}","unexpected":"extra"}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                unknown_sibling,
+                1002,
+            )
+            .is_err());
+
+        // Wrapper with oversized sibling field exceeding MAX_VAULT_ENVELOPE_BYTES must be rejected.
+        let oversized_origin = "x".repeat(orca_sync_protocol::MAX_VAULT_ENVELOPE_BYTES);
+        let oversized_wrapper = serde_json::json!({
+            "valueJson": r#"{"temperature":0.5}"#,
+            "updatedAtMs": 1234,
+            "originDeviceId": oversized_origin,
+        })
+        .to_string();
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                &oversized_wrapper,
+                1003,
+            )
+            .is_err());
+
+        // Non-string valueJson must be rejected.
+        let non_string_value = r#"{"valueJson":{"temperature":0.5}}"#;
+        assert!(db
+            .enqueue_sync_outbox(
+                "acct:aaa",
+                "setting",
+                "orca_ai_agent_config_v1",
+                "upsert",
+                non_string_value,
+                1004,
+            )
+            .is_err());
+
+        assert_eq!(db.count_pending_outbox("acct:aaa").unwrap(), 1);
+    }
+
+    #[test]
+    fn test_upsert_ai_message_guards_against_stale_server_seq_and_keeps_tombstone() {
+        let dir = TempDirGuard::new("orca-db-msg-staleness");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        let newer = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-new".into(),
+            role: "assistant".into(),
+            content: "newest content".into(),
+            thought: Some("latest thought".into()),
+            calls_json: r#"[{"id":"c1"}]"#.into(),
+            attachments_json: r#"[{"mediaId":"m1"}]"#.into(),
+            deleted_at_ms: None,
+            created_at_ms: 2000,
+            server_seq: 50,
+        };
+        db.upsert_ai_message(&newer).unwrap();
+
+        // Out-of-order replay with lower server_seq must not overwrite content or reparent thread_id.
+        let stale = StoredAiMessage {
+            account_scope: "acct:aaa".into(),
+            id: "msg-1".into(),
+            thread_id: "thr-old".into(),
+            role: "user".into(),
+            content: "stale content".into(),
+            thought: None,
+            calls_json: "[]".into(),
+            attachments_json: "[]".into(),
+            deleted_at_ms: None,
+            created_at_ms: 1000,
+            server_seq: 10,
+        };
+        db.upsert_ai_message(&stale).unwrap();
+        assert_eq!(
+            db.list_ai_messages("acct:aaa", "thr-new").unwrap(),
+            vec![newer.clone()]
+        );
+        assert!(db.list_ai_messages("acct:aaa", "thr-old").unwrap().is_empty());
+
+        // Tombstone set on existing message stays sticky even against a higher server_seq replay with deleted_at_ms = None.
+        db.soft_delete_ai_message("acct:aaa", "msg-1", 6000).unwrap();
+        let resurrect_attempt = StoredAiMessage {
+            server_seq: 60,
+            content: "should stay deleted".into(),
+            deleted_at_ms: None,
+            ..newer
+        };
+        db.upsert_ai_message(&resurrect_attempt).unwrap();
+        assert!(db.list_ai_messages("acct:aaa", "thr-new").unwrap().is_empty());
+
+        let conn = db.lock_conn().unwrap();
+        let (deleted_at, seq, content): (Option<i64>, i64, String) = conn
+            .query_row(
+                "SELECT deleted_at_ms, server_seq, content FROM ai_messages WHERE account_scope = 'acct:aaa' AND id = 'msg-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(deleted_at, Some(6000));
+        assert_eq!(seq, 60);
+        assert_eq!(content, "should stay deleted");
+    }
+
+    #[test]
+    fn test_targeted_sync_meta_updates_and_kv_lww_guard() {
+        let dir = TempDirGuard::new("orca-db-targeted-meta");
+        let db = Database::open_at(&dir.path.join("test.db")).expect("open db");
+        let scope = "acct:meta";
+
+        let _ = db.get_or_create_sync_meta(scope).unwrap();
+        db.set_sync_base_url_meta(scope, Some("https://sync.example.com"))
+            .unwrap();
+        db.set_sync_bootstrap_meta(scope, "user-xyz", 10, 1_000, 2)
+            .unwrap();
+        db.set_sync_cursor_meta(scope, 15, 2_000).unwrap();
+        // Lagging cursor update must never roll last_seq backwards.
+        db.set_sync_cursor_meta(scope, 8, 2_500).unwrap();
+        db.set_sync_vault_version_meta(scope, 4).unwrap();
+
+        let meta = db.get_or_create_sync_meta(scope).unwrap();
+        assert_eq!(meta.sync_base_url.as_deref(), Some("https://sync.example.com"));
+        assert_eq!(meta.server_user_id.as_deref(), Some("user-xyz"));
+        assert_eq!(meta.last_seq, 15);
+        assert_eq!(meta.last_synced_at_ms, Some(2_500));
+        assert_eq!(meta.vault_version, 4);
+
+        // Older updated_at_ms must NOT overwrite newer local sync_kv_state entry.
+        db.upsert_sync_kv(&StoredSyncKv {
+            account_scope: scope.into(),
+            key: "orca_theme".into(),
+            value_json: r#""midnight""#.into(),
+            updated_at_ms: 2_000,
+            server_version: 1,
+            server_seq: 5,
+        })
+        .unwrap();
+        db.upsert_sync_kv(&StoredSyncKv {
+            account_scope: scope.into(),
+            key: "orca_theme".into(),
+            value_json: r#""stale""#.into(),
+            updated_at_ms: 1_000,
+            server_version: 2,
+            server_seq: 9,
+        })
+        .unwrap();
+        let kept = db.get_sync_kv(scope, "orca_theme").unwrap().unwrap();
+        assert_eq!(kept.value_json, r#""midnight""#);
+        assert_eq!(kept.updated_at_ms, 2_000);
     }
 }

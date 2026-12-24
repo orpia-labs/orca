@@ -633,8 +633,8 @@ mod tests {
     fn econ_store_handles_account_isolation_delta_revisions_pin_eviction_and_corruption() {
         let tmp = std::env::temp_dir().join(format!("orca-econ-store-{}", uuid::Uuid::new_v4()));
         let paths = AppPaths::from_data_dir(tmp.clone());
-        let db = Arc::new(Database::open_isolated(&paths).expect("open db v8"));
-        assert_eq!(db.schema_version().unwrap(), 8);
+        let db = Arc::new(Database::open_isolated(&paths).expect("open db"));
+        assert!(db.schema_version().unwrap() >= 8);
 
         let d2024 = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
         let obs_a = vec![Observation {

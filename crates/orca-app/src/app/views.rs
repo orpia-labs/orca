@@ -47,9 +47,7 @@ impl OrcaApp {
                     self.set_active_view(ViewId::Heatmap);
                 }
                 MonitorAction::WatchlistGroupsChanged => {
-                    if let Err(err) = self.monitor.watchlist_groups.save_to_db(self.core.db()) {
-                        self.push_log("WARN", err);
-                    }
+                    self.persist_watchlist_groups();
                 }
                 MonitorAction::FetchNewsThumbnails(urls) => {
                     self.spawn_news_thumbnail_fetches(urls);
@@ -136,209 +134,622 @@ impl OrcaApp {
         let actions =
             render_legacy_settings_matrix(ui, &self.theme, &mut self.settings_state, telemetry);
         for action in actions {
-            match action {
-                SettingsAction::SaveAiConfig(cfg) => {
-                    if let Err(err) = serialize_config_without_secret(&cfg)
-                        .and_then(|json| self.core.db().set_setting(AI_AGENT_CONFIG_KEY, &json))
-                    {
-                        self.settings_state.ai_status = Some((err, true));
-                    } else if let Err(err) =
-                        persist_keyring_credentials(&cfg.base_url, &cfg.api_key)
-                    {
-                        self.settings_state.ai_config = cfg;
-                        self.settings_state.credential_error = Some(err);
-                        self.settings_state.ai_status = Some((
-                            "Settings saved to DB (active for session; keyring write failed)."
-                                .to_string(),
-                            true,
-                        ));
-                    } else {
-                        self.settings_state.ai_config = cfg;
-                        self.settings_state.credential_error = None;
-                        self.settings_state.ai_status =
-                            Some(("Configuration applied & saved.".to_string(), false));
-                    }
-                }
-                SettingsAction::TestAiConnection(cfg) => {
-                    let events = self.core.event_sink();
-                    self.core.spawn(async move {
-                        match test_ai_connection(cfg).await {
-                            Ok(ms) => events.emit(CoreEvent::AiConnectionTested {
-                                ok: true,
-                                latency_ms: ms,
-                                message: format!("Connection & tool calling verified ({ms} ms)."),
-                            }),
-                            Err(err) => events.emit(CoreEvent::AiConnectionTested {
-                                ok: false,
-                                latency_ms: 0,
-                                message: err,
-                            }),
-                        }
-                    });
-                }
-                SettingsAction::RetryKeyring => {
-                    match ai_credentials::load_ai_provider_credentials() {
-                        Ok(Some(raw)) => {
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                                if let Some(k) = v.get("apiKey").and_then(|x| x.as_str()) {
-                                    self.settings_state.ai_config.api_key = k.to_string();
-                                    self.settings_state.ai_draft.api_key = k.to_string();
-                                }
-                            }
-                            self.settings_state.credential_error = None;
-                            self.settings_state.ai_status =
-                                Some(("Keyring credentials restored.".to_string(), false));
-                        }
-                        Ok(None) => {
-                            self.settings_state.credential_error = None;
-                        }
-                        Err(err) => {
-                            self.settings_state.credential_error = Some(err);
-                        }
-                    }
-                }
-                SettingsAction::AudioChanged => {
-                    if let Ok(json) = serde_json::to_string(&self.settings_state.audio) {
-                        let _ = self.core.db().set_setting(AUDIO_CONFIG_KEY, &json);
-                    }
-                }
-                SettingsAction::TestAudio(sound) => {
-                    if self.settings_state.audio.enabled {
-                        orca_core::audio::play_sound(sound, self.settings_state.audio.volume);
-                    }
-                }
-                SettingsAction::SetTheme(pref) => {
-                    self.theme.set_preference(pref);
-                    self.apply_theme_and_persist(ctx);
-                }
-                SettingsAction::SetDarkSurface(surface) => {
-                    self.theme.set_dark_surface(surface);
-                    self.apply_theme_and_persist(ctx);
-                }
-                SettingsAction::SetTimeframe(tf) => {
-                    self.select_timeframe(tf);
-                }
-                SettingsAction::SetAlphaPreset(enabled) => {
-                    self.chart_panel.set_alpha_preset(enabled);
-                    self.persist_alpha_chart_prefs();
-                }
-                SettingsAction::RestoreAlphaPresets => {
-                    self.chart_panel.restore_alpha_preset_studies();
-                    self.persist_alpha_chart_prefs();
-                    let _ = self.persist_alpha_indicators();
-                }
-                SettingsAction::ResetActiveIndicators => {
-                    let excluded = self.excluded_alpha_series();
-                    self.chart_panel.remove_all_studies(&excluded);
-                    self.persist_alpha_chart_prefs();
-                    let _ = self.persist_alpha_indicators();
-                }
-                SettingsAction::ResetActiveDrawings => {
-                    self.chart_panel.clear_chart_drawings();
-                    let _ = self.persist_alpha_drawings();
-                }
-                SettingsAction::OpenUniverse => self.open_symbol_search(),
-                SettingsAction::SignIn => self.trigger_google_login(),
-                SettingsAction::SignOut => self.trigger_sign_out(),
-                SettingsAction::DetectIpLocale => {
-                    self.spawn_detect_ip_locale(true);
-                }
-                SettingsAction::NewsLocaleChanged => {
-                    self.persist_news_locale();
-                }
-                SettingsAction::DiscordPrefsChanged | SettingsAction::RefreshDiscordRpc => {
-                    if let Ok(json) = serde_json::to_string(&self.settings_state.discord_prefs) {
-                        let _ = self.core.db().set_setting(DISCORD_RPC_KEY, &json);
-                    }
-                    let discord = Arc::clone(self.core.discord());
-                    let events = self.core.event_sink();
-                    let prefs = self.settings_state.discord_prefs.clone();
-                    let tick = self.ticks.get(&self.active_symbol);
-                    let details = if !prefs.enabled {
-                        None
-                    } else if prefs.hide_symbol {
-                        Some(format!("ORCA Enterprise · {}", self.active_view.title()))
-                    } else if let Some(t) = tick {
-                        Some(format!(
-                            "{} ({}) · {}",
-                            self.active_symbol,
-                            self.active_tf,
-                            crate::shell::format_price(t.p)
-                        ))
-                    } else {
-                        Some(format!("{} ({})", self.active_symbol, self.active_tf))
-                    };
-                    let state = prefs.enabled.then(|| {
-                        if self.ws_connected {
-                            "LIVE STREAM".to_string()
-                        } else {
-                            "WORKSPACE READY".to_string()
-                        }
-                    });
-                    let update = DiscordPresenceUpdate {
-                        enabled: prefs.enabled,
-                        details,
-                        state,
-                        small_image: None,
-                        small_text: None,
-                        force: true,
-                    };
-                    self.core.spawn_blocking(move || {
-                        let status = discord.update(update);
-                        events.emit(CoreEvent::DiscordStatusUpdated(status));
-                    });
-                }
-                SettingsAction::AlertDeliveryChanged => {
-                    if let Err(err) = self
-                        .settings_state
-                        .alert_delivery
-                        .save_to_db(self.core.db())
-                    {
-                        self.push_log("WARN", err);
-                    }
-                }
-                SettingsAction::TestAlertDelivery => {
-                    let cfg = self.settings_state.alert_delivery.clone();
-                    let volume =
-                        if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
-                            self.settings_state.audio.volume
-                        } else {
-                            0.0
-                        };
-                    let sym = self.active_symbol.clone();
-                    let price = self.ticks.get(&sym).map(|t| t.p).unwrap_or(0.0);
-                    let title = format!("ORCA Test Alert · {sym}");
-                    let detail = format!("Test delivery @ {}", crate::shell::format_price(price));
-                    self.push_alert_toast(&sym, title.clone(), detail);
+            self.handle_settings_action(ctx, action);
+        }
+    }
 
-                    if cfg!(test) {
-                        self.settings_state.testing_alert_delivery = false;
-                        self.settings_state.alert_test_status =
-                            Some(("Test alert simulated cleanly.".to_string(), true));
-                    } else {
-                        let payload = AlertNotificationPayload {
-                            title,
-                            symbol: sym,
-                            direction_label: "TEST".to_string(),
-                            target_desc: "Channel verification".to_string(),
-                            triggered_price: price,
-                            note: Some("Sent from F9 Settings Diagnostics".to_string()),
-                            timestamp_iso: Utc::now().to_rfc3339(),
+    pub(super) fn handle_settings_action(&mut self, ctx: &egui::Context, action: SettingsAction) {
+        match action {
+            SettingsAction::SaveAiConfig(cfg) => {
+                let scope = self.current_account_scope();
+                let serialized = match serialize_config_without_secret(&cfg) {
+                    Ok(json) => json,
+                    Err(err) => {
+                        self.settings_state.ai_status = Some((err, true));
+                        return;
+                    }
+                };
+                self.persist_synced_settings([(AI_AGENT_CONFIG_KEY, serialized)]);
+
+                let vault_unlocked = scope != "local"
+                    && matches!(
+                        self.settings_state.vault_state,
+                        orca_core::sync::VaultState::Unlocked { .. }
+                    );
+                if vault_unlocked {
+                    let (id, label) = self
+                        .core
+                        .sync()
+                        .active_vault_entry_identity(&scope)
+                        .unwrap_or_else(|| {
+                            let fallback_label = if cfg.model.trim().is_empty() {
+                                "Active Provider".to_string()
+                            } else {
+                                cfg.model.trim().to_string()
+                            };
+                            (uuid::Uuid::new_v4().to_string(), fallback_label)
+                        });
+                    let entry = orca_sync_protocol::dto::VaultEntry {
+                        id,
+                        label,
+                        base_url: cfg.base_url.trim().to_string(),
+                        api_key: cfg.api_key.clone(),
+                        model: cfg.model.trim().to_string(),
+                        protocol: cfg.protocol.as_str().to_string(),
+                        updated_at_ms: Utc::now().timestamp_millis(),
+                    };
+                    self.settings_state.ai_config = cfg.clone();
+                    self.settings_state.credential_error = None;
+                    self.settings_state.ai_status = Some((
+                        "Settings saved; syncing provider credentials to encrypted vault…"
+                            .to_string(),
+                        false,
+                    ));
+                    let sync = Arc::clone(self.core.sync());
+                    let session_epoch = sync.vault_session_epoch(&scope);
+                    let tx = self.vault_ui_tx.clone();
+                    let repaint = Arc::clone(&self.repaint);
+                    self.core.spawn(async move {
+                        let res = sync
+                            .upsert_vault_entry_for_session(&scope, session_epoch, entry, true)
+                            .await;
+                        let status = match res {
+                            Ok(()) => (
+                                "Configuration applied & saved to encrypted vault.".to_string(),
+                                false,
+                            ),
+                            Err(err) => (format!("Vault save failed: {err}"), true),
                         };
-                        let events = self.core.event_sink();
-                        self.core.spawn(async move {
-                            let report = deliver_alert(&cfg, volume, &payload).await;
-                            let (summary, ok) = report.summary();
-                            events.emit(CoreEvent::AlertDeliveryFinished { summary, ok });
+                        let _ = tx.send((
+                            scope,
+                            VaultUiMessage::SaveAiVaultFinished {
+                                config: cfg,
+                                status,
+                            },
+                        ));
+                        repaint();
+                    });
+                } else {
+                    self.settings_state.ai_config = cfg.clone();
+                    self.settings_state.credential_error = None;
+                    #[cfg(not(test))]
+                    {
+                        let tx = self.vault_ui_tx.clone();
+                        let repaint = Arc::clone(&self.repaint);
+                        self.queue_sync_settings_work(move || {
+                            let result = orca_core::ai_agent::persist_keyring_credentials(
+                                &cfg.base_url,
+                                &cfg.api_key,
+                            );
+                            let _ = tx.send((scope, VaultUiMessage::LocalCredentialsSaved(result)));
+                            repaint();
                         });
                     }
                 }
-                SettingsAction::CheckForUpdates => self.spawn_update_check(false),
-                SettingsAction::DownloadUpdate => self.spawn_update_download(),
-                SettingsAction::OpenDownloadedInstaller => {
-                    self.launch_verified_installer(ctx);
+            }
+            SettingsAction::TestAiConnection(cfg) => {
+                let events = self.core.event_sink();
+                self.core.spawn(async move {
+                    match test_ai_connection(cfg).await {
+                        Ok(ms) => events.emit(CoreEvent::AiConnectionTested {
+                            ok: true,
+                            latency_ms: ms,
+                            message: format!("Connection & tool calling verified ({ms} ms)."),
+                        }),
+                        Err(err) => events.emit(CoreEvent::AiConnectionTested {
+                            ok: false,
+                            latency_ms: 0,
+                            message: err,
+                        }),
+                    }
+                });
+            }
+            SettingsAction::RetryKeyring => {
+                self.reload_allowlisted_settings_from_db(&[AI_AGENT_CONFIG_KEY.to_owned()]);
+            }
+            SettingsAction::AudioChanged => {
+                if let Ok(json) = serde_json::to_string(&self.settings_state.audio) {
+                    self.persist_synced_settings([(AUDIO_CONFIG_KEY, json)]);
                 }
             }
+            SettingsAction::TestAudio(sound) => {
+                if self.settings_state.audio.enabled {
+                    orca_core::audio::play_sound(sound, self.settings_state.audio.volume);
+                }
+            }
+            SettingsAction::SetTheme(pref) => {
+                self.theme.set_preference(pref);
+                self.apply_theme_and_persist(ctx, crate::theme::THEME_STORAGE_KEY);
+            }
+            SettingsAction::SetDarkSurface(surface) => {
+                self.theme.set_dark_surface(surface);
+                self.apply_theme_and_persist(ctx, crate::theme::DARK_SURFACE_STORAGE_KEY);
+            }
+            SettingsAction::SetTimeframe(tf) => {
+                self.select_timeframe(tf);
+            }
+            SettingsAction::SetAlphaPreset(enabled) => {
+                self.chart_panel.set_alpha_preset(enabled);
+                self.persist_alpha_chart_prefs();
+            }
+            SettingsAction::RestoreAlphaPresets => {
+                self.chart_panel.restore_alpha_preset_studies();
+                self.persist_alpha_chart_prefs();
+                let _ = self.persist_alpha_indicators();
+            }
+            SettingsAction::ResetActiveIndicators => {
+                let excluded = self.excluded_alpha_series();
+                self.chart_panel.remove_all_studies(&excluded);
+                self.persist_alpha_chart_prefs();
+                let _ = self.persist_alpha_indicators();
+            }
+            SettingsAction::ResetActiveDrawings => {
+                self.chart_panel.clear_chart_drawings();
+                let _ = self.persist_alpha_drawings();
+            }
+            SettingsAction::OpenUniverse => self.open_symbol_search(),
+            SettingsAction::SignIn => self.trigger_google_login(),
+            SettingsAction::SignOut => self.trigger_sign_out(),
+            SettingsAction::DetectIpLocale => {
+                self.spawn_detect_ip_locale(true);
+            }
+            SettingsAction::NewsLocaleChanged => {
+                self.persist_news_locale();
+            }
+            SettingsAction::DiscordPrefsChanged => {
+                if let Ok(json) = serde_json::to_string(&self.settings_state.discord_prefs) {
+                    self.persist_synced_settings([(DISCORD_RPC_KEY, json)]);
+                }
+                self.dispatch_discord_rpc_update();
+            }
+            SettingsAction::RefreshDiscordRpc => {
+                self.dispatch_discord_rpc_update();
+            }
+            SettingsAction::AlertDeliveryChanged => {
+                if let Err(err) = self
+                    .settings_state
+                    .alert_delivery
+                    .save_to_db(self.core.db())
+                {
+                    self.push_log("WARN", err);
+                }
+            }
+            SettingsAction::TestAlertDelivery => {
+                let cfg = self.settings_state.alert_delivery.clone();
+                let volume =
+                    if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+                        self.settings_state.audio.volume
+                    } else {
+                        0.0
+                    };
+                let sym = self.active_symbol.clone();
+                let price = self.ticks.get(&sym).map(|t| t.p).unwrap_or(0.0);
+                let title = format!("ORCA Test Alert · {sym}");
+                let detail = format!("Test delivery @ {}", crate::shell::format_price(price));
+                self.push_alert_toast(&sym, title.clone(), detail);
+
+                if cfg!(test) {
+                    self.settings_state.testing_alert_delivery = false;
+                    self.settings_state.alert_test_status =
+                        Some(("Test alert simulated cleanly.".to_string(), true));
+                } else {
+                    let payload = AlertNotificationPayload {
+                        title,
+                        symbol: sym,
+                        direction_label: "TEST".to_string(),
+                        target_desc: "Channel verification".to_string(),
+                        triggered_price: price,
+                        note: Some("Sent from F9 Settings Diagnostics".to_string()),
+                        timestamp_iso: Utc::now().to_rfc3339(),
+                    };
+                    let events = self.core.event_sink();
+                    self.core.spawn(async move {
+                        let report = deliver_alert(&cfg, volume, &payload).await;
+                        let (summary, ok) = report.summary();
+                        events.emit(CoreEvent::AlertDeliveryFinished { summary, ok });
+                    });
+                }
+            }
+            SettingsAction::CheckForUpdates => self.spawn_update_check(false),
+            SettingsAction::DownloadUpdate => self.spawn_update_download(),
+            SettingsAction::OpenDownloadedInstaller => {
+                self.launch_verified_installer(ctx);
+            }
+            SettingsAction::SyncNow => {
+                self.core.sync().sync_now();
+            }
+            SettingsAction::SaveSyncBaseUrl(raw_url) => {
+                let trimmed = raw_url.trim();
+                let next_url = if trimmed.is_empty() {
+                    None
+                } else {
+                    match orca_core::sync::client::validate_sync_base_url(trimmed) {
+                        Ok(valid) => Some(valid),
+                        Err(err) => {
+                            self.settings_state.sync_base_url_error = Some(err);
+                            return;
+                        }
+                    }
+                };
+                self.settings_state.sync_base_url_dirty = false;
+                self.settings_state.sync_base_url_error = None;
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                self.core.spawn_blocking(move || {
+                    sync.set_sync_base_url(&scope, next_url);
+                });
+            }
+            SettingsAction::SetupVault {
+                passphrase,
+                import_local_ai_key,
+            } => {
+                let passphrase = zeroize::Zeroizing::new(passphrase);
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let session_epoch = sync.vault_session_epoch(&scope);
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                self.core.spawn(async move {
+                    let res = sync
+                        .setup_vault_for_session(
+                            &scope,
+                            session_epoch,
+                            passphrase.as_str().to_owned(),
+                            import_local_ai_key,
+                        )
+                        .await;
+                    let msg = VaultUiMessage::SetupFinished(res.map(zeroize::Zeroizing::new));
+                    let _ = tx.send((scope, msg));
+                    repaint();
+                });
+            }
+            SettingsAction::ConfirmRecoveryKeySaved => {
+                self.settings_state.clear_recovery_key();
+            }
+            SettingsAction::UnlockVaultPassphrase(passphrase) => {
+                let passphrase = zeroize::Zeroizing::new(passphrase);
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let session_epoch = sync.vault_session_epoch(&scope);
+                let db = Arc::clone(self.core.db());
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                self.core.spawn(async move {
+                    let res = sync
+                        .unlock_vault_with_passphrase_for_session(
+                            &scope,
+                            session_epoch,
+                            passphrase.as_str().to_owned(),
+                        )
+                        .await;
+                    let (message, is_error, reloaded_ai) = match res {
+                        Ok(()) => {
+                            let scope_bg = scope.clone();
+                            let reloaded = tokio::task::spawn_blocking(move || {
+                                let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                                orca_core::ai_agent::load_effective_ai_config(
+                                    raw.as_deref(),
+                                    Some(&scope_bg),
+                                )
+                            })
+                            .await
+                            .ok();
+                            ("Vault unlocked.".to_string(), false, reloaded)
+                        }
+                        Err(err) => (err, true, None),
+                    };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key: None,
+                            reloaded_ai,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+            SettingsAction::UnlockVaultRecoveryKey(recovery_key) => {
+                let recovery_key = zeroize::Zeroizing::new(recovery_key);
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let session_epoch = sync.vault_session_epoch(&scope);
+                let db = Arc::clone(self.core.db());
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                self.core.spawn(async move {
+                    let res = sync
+                        .unlock_vault_with_recovery_key_for_session(
+                            &scope,
+                            session_epoch,
+                            recovery_key.as_str().to_owned(),
+                        )
+                        .await;
+                    let (message, is_error, reloaded_ai) = match res {
+                        Ok(()) => {
+                            let scope_bg = scope.clone();
+                            let reloaded = tokio::task::spawn_blocking(move || {
+                                let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                                orca_core::ai_agent::load_effective_ai_config(
+                                    raw.as_deref(),
+                                    Some(&scope_bg),
+                                )
+                            })
+                            .await
+                            .ok();
+                            (
+                                "Vault unlocked with recovery key.".to_string(),
+                                false,
+                                reloaded,
+                            )
+                        }
+                        Err(err) => (err, true, None),
+                    };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key: None,
+                            reloaded_ai,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+            SettingsAction::ChangeVaultPassphrase {
+                current,
+                new_passphrase,
+                rotate_recovery,
+            } => {
+                let current = zeroize::Zeroizing::new(current);
+                let new_passphrase = zeroize::Zeroizing::new(new_passphrase);
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let session_epoch = sync.vault_session_epoch(&scope);
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                self.core.spawn(async move {
+                    let res = sync
+                        .change_vault_passphrase_for_session(
+                            &scope,
+                            session_epoch,
+                            current.as_str().to_string(),
+                            new_passphrase.as_str().to_string(),
+                            rotate_recovery,
+                        )
+                        .await;
+                    let (message, is_error, new_recovery_key) = match res {
+                        Ok(Some(rk)) => (
+                            "Passphrase updated. Save your new recovery key.".to_string(),
+                            false,
+                            Some(zeroize::Zeroizing::new(rk)),
+                        ),
+                        Ok(None) => ("Passphrase updated.".to_string(), false, None),
+                        Err(err) => (err, true, None),
+                    };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key,
+                            reloaded_ai: None,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+            SettingsAction::LockVault => {
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let db = Arc::clone(self.core.db());
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                let session_epoch = sync.vault_session_epoch(&scope);
+                self.queue_sync_settings_work(move || {
+                    let (message, is_error, reloaded_ai) =
+                        match sync.lock_vault_for_session(&scope, session_epoch) {
+                            Ok(()) => {
+                                let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                                let reloaded =
+                                    orca_core::ai_agent::load_config_with_keyring(raw.as_deref());
+                                ("Vault locked.".to_owned(), false, Some(reloaded))
+                            }
+                            Err(err) => (err, true, None),
+                        };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key: None,
+                            reloaded_ai,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+            SettingsAction::ResetRemoteVault => {
+                let scope = self.current_account_scope();
+                let sync = Arc::clone(self.core.sync());
+                let session_epoch = sync.vault_session_epoch(&scope);
+                let db = Arc::clone(self.core.db());
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                self.core.spawn(async move {
+                    let res = sync
+                        .reset_remote_vault_for_session(&scope, session_epoch)
+                        .await;
+                    let (message, is_error, reloaded_ai) = match res {
+                        Ok(()) => {
+                            let scope_bg = scope.clone();
+                            let reloaded = tokio::task::spawn_blocking(move || {
+                                let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                                let scope_opt = (scope_bg != "local").then_some(scope_bg.as_str());
+                                orca_core::ai_agent::load_effective_ai_config(
+                                    raw.as_deref(),
+                                    scope_opt,
+                                )
+                            })
+                            .await
+                            .ok();
+                            ("Remote vault deleted.".to_string(), false, reloaded)
+                        }
+                        Err(err) => (err, true, None),
+                    };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key: None,
+                            reloaded_ai,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+            SettingsAction::SaveVaultEntry {
+                label,
+                base_url,
+                api_key,
+                model,
+                protocol,
+                set_active,
+            } => {
+                let scope = self.current_account_scope();
+                let entry = orca_sync_protocol::dto::VaultEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    label,
+                    base_url,
+                    api_key,
+                    model,
+                    protocol: protocol.as_str().to_string(),
+                    updated_at_ms: Utc::now().timestamp_millis(),
+                };
+                let sync = Arc::clone(self.core.sync());
+                let db = Arc::clone(self.core.db());
+                let tx = self.vault_ui_tx.clone();
+                let repaint = Arc::clone(&self.repaint);
+                let session_epoch = sync.vault_session_epoch(&scope);
+                self.core.spawn(async move {
+                    let res = sync
+                        .upsert_vault_entry_for_session(&scope, session_epoch, entry, set_active)
+                        .await;
+                    let (message, is_error, reloaded_ai) = match res {
+                        Ok(()) => {
+                            let reloaded = if set_active {
+                                let scope_bg = scope.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let raw = db.get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
+                                    orca_core::ai_agent::load_effective_ai_config(
+                                        raw.as_deref(),
+                                        Some(&scope_bg),
+                                    )
+                                })
+                                .await
+                                .ok()
+                            } else {
+                                None
+                            };
+                            ("Vault entry saved.".to_string(), false, reloaded)
+                        }
+                        Err(err) => (err, true, None),
+                    };
+                    let _ = tx.send((
+                        scope,
+                        VaultUiMessage::OpFinished {
+                            message,
+                            is_error,
+                            new_recovery_key: None,
+                            reloaded_ai,
+                        },
+                    ));
+                    repaint();
+                });
+            }
+        }
+    }
+
+    fn dispatch_discord_rpc_update(&self) {
+        let discord = Arc::clone(self.core.discord());
+        let events = self.core.event_sink();
+        let prefs = self.settings_state.discord_prefs.clone();
+        let tick = self.ticks.get(&self.active_symbol);
+        let details = if !prefs.enabled {
+            None
+        } else if prefs.hide_symbol {
+            Some(format!("ORCA Enterprise · {}", self.active_view.title()))
+        } else if let Some(t) = tick {
+            Some(format!(
+                "{} ({}) · {}",
+                self.active_symbol,
+                self.active_tf,
+                crate::shell::format_price(t.p)
+            ))
+        } else {
+            Some(format!("{} ({})", self.active_symbol, self.active_tf))
+        };
+        let state = prefs.enabled.then(|| {
+            if self.ws_connected {
+                "LIVE STREAM".to_string()
+            } else {
+                "WORKSPACE READY".to_string()
+            }
+        });
+        let update = DiscordPresenceUpdate {
+            enabled: prefs.enabled,
+            details,
+            state,
+            small_image: None,
+            small_text: None,
+            force: true,
+        };
+        self.core.spawn_blocking(move || {
+            let status = discord.update(update);
+            events.emit(CoreEvent::DiscordStatusUpdated(status));
+        });
+    }
+
+    pub(super) fn persist_synced_settings<const N: usize>(
+        &mut self,
+        values: [(&'static str, String); N],
+    ) {
+        for (key, _) in &values {
+            let revision = self.sync_setting_revisions.entry(*key).or_default();
+            *revision = revision.wrapping_add(1);
+        }
+        let scope = self.current_account_scope();
+        let db = Arc::clone(self.core.db());
+        let sync = Arc::clone(self.core.sync());
+        let tx = self.vault_ui_tx.clone();
+        let repaint = Arc::clone(&self.repaint);
+        self.queue_sync_settings_work(move || {
+            for (key, json) in values {
+                if db.set_setting(key, &json).is_err()
+                    || sync
+                        .record_local_setting_change(&scope, key, &json)
+                        .is_err()
+                {
+                    let _ = tx.send((scope.clone(), VaultUiMessage::SettingSaveFailed(key)));
+                    repaint();
+                }
+            }
+        });
+    }
+
+    pub(super) fn persist_watchlist_groups(&mut self) {
+        match serde_json::to_string(&self.monitor.watchlist_groups) {
+            Ok(json) => self.persist_synced_settings([(
+                crate::views::watchlist_groups::WATCHLIST_GROUPS_KEY,
+                json,
+            )]),
+            Err(err) => self.push_log(
+                "WARN",
+                format!("Failed to serialize watchlist groups: {err}"),
+            ),
         }
     }
 
@@ -571,9 +982,9 @@ impl OrcaApp {
         }
     }
 
-    pub(super) fn persist_news_locale(&self) {
+    pub(super) fn persist_news_locale(&mut self) {
         if let Ok(json) = serde_json::to_string(&self.settings_state.news_locale) {
-            let _ = self.core.db().set_setting(NEWS_LOCALE_KEY, &json);
+            self.persist_synced_settings([(NEWS_LOCALE_KEY, json)]);
         }
     }
 
