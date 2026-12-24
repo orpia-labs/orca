@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -250,6 +250,7 @@ struct ActiveSession {
 
 struct MutableSyncState {
     session_epoch: u64,
+    vault_epoch: u64,
     active: Option<ActiveSession>,
     status: SyncStatusSnapshot,
     vault_state: VaultState,
@@ -262,6 +263,7 @@ impl MutableSyncState {
     fn new() -> Self {
         Self {
             session_epoch: 0,
+            vault_epoch: 0,
             active: None,
             status: SyncStatusSnapshot::default(),
             vault_state: VaultState::NotInitialized,
@@ -278,6 +280,7 @@ impl MutableSyncState {
 
     fn stop_active_session(&mut self) -> (Option<JoinHandle<()>>, Option<JoinHandle<()>>) {
         self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.vault_epoch = self.vault_epoch.wrapping_add(1);
         let Some(mut old) = self.active.take() else {
             return (None, None);
         };
@@ -293,6 +296,9 @@ struct SyncInner {
     runtime_handle: tokio::runtime::Handle,
     events: EventSink,
     keystore: Arc<dyn VaultKeyStore>,
+    /// Serializes epoch verification with keyring mutations and settings projections.
+    /// Lock order: `commit_lock` -> `state` -> (`db.conn` or `keystore`). Never held across `.await`.
+    commit_lock: Mutex<()>,
     state: Mutex<MutableSyncState>,
     sync_op_lock: AsyncMutex<()>,
     vault_op_lock: AsyncMutex<()>,
@@ -329,6 +335,7 @@ impl SyncService {
                 runtime_handle,
                 events,
                 keystore,
+                commit_lock: Mutex::new(()),
                 state: Mutex::new(MutableSyncState::new()),
                 sync_op_lock: AsyncMutex::new(()),
                 vault_op_lock: AsyncMutex::new(()),
@@ -402,19 +409,13 @@ impl SyncService {
             .count_pending_outbox(&scope)
             .unwrap_or(0)
             .max(0) as usize;
-        let cached_dek = self
-            .inner
-            .keystore
-            .load_dek(&scope)
-            .ok()
-            .flatten()
-            .map(Zeroizing::new);
 
         let (cancel_tx, cancel_rx_worker) = watch::channel(false);
         let cancel_rx_ws = cancel_tx.subscribe();
         let wake = Arc::new(Notify::new());
 
-        let old_handles = {
+        let (old_handles, epoch, status_ev, vault_ev, projected) = {
+            let _commit = self.inner.lock_commit();
             let mut st = self.inner.lock_state();
             let handles = st.stop_active_session();
             st.clear_vault_memory();
@@ -424,7 +425,13 @@ impl SyncService {
             } else {
                 VaultState::NotInitialized
             };
-            st.vault_dek = cached_dek;
+            st.vault_dek = self
+                .inner
+                .keystore
+                .load_dek(&scope)
+                .ok()
+                .flatten()
+                .map(Zeroizing::new);
             let epoch = st.session_epoch;
             st.status = SyncStatusSnapshot {
                 state: SyncConnectionState::Syncing,
@@ -444,14 +451,26 @@ impl SyncService {
                 worker_handle: None,
                 ws_handle: None,
             });
+            let projected = self
+                .inner
+                .db
+                .apply_account_settings_projection(&scope)
+                .is_ok();
             let status_ev = st.status.clone();
             let vault_ev = st.vault_state.clone();
-            drop(st);
-
-            self.inner.events.emit(CoreEvent::SyncStatusChanged(status_ev));
-            self.inner.events.emit(CoreEvent::VaultStateChanged(vault_ev));
-            handles
+            (handles, epoch, status_ev, vault_ev, projected)
         };
+
+        self.inner.events.emit(CoreEvent::SyncStatusChanged(status_ev));
+        self.inner.events.emit(CoreEvent::VaultStateChanged(vault_ev));
+        if projected {
+            self.inner.events.emit(CoreEvent::SyncSettingsApplied {
+                keys: orca_sync_protocol::SETTINGS_ALLOWLIST
+                    .iter()
+                    .map(|k| (*k).to_string())
+                    .collect(),
+            });
+        }
 
         if let Some(w) = old_handles.0 {
             w.abort();
@@ -460,7 +479,6 @@ impl SyncService {
             s.abort();
         }
 
-        let epoch = self.inner.lock_state().session_epoch;
         let inner_worker = Arc::clone(&self.inner);
         let scope_worker = scope.clone();
         let client_worker = client.clone();
@@ -513,14 +531,36 @@ impl SyncService {
     /// Stops sync loops, clears vault keyring slots for `account_scope`, zeroizes in-memory DEK,
     /// and restores `"local"` settings projection.
     pub fn stop_and_sign_out(&self, account_scope: &str) {
-        let handles = {
+        let (handles, status_ev, vault_ev, projection_ok) = {
+            let _commit = self.inner.lock_commit();
             let mut st = self.inner.lock_state();
+            let active_scope = st.active.as_ref().map(|a| a.account_scope.clone());
             let handles = st.stop_active_session();
             st.clear_vault_memory();
             st.vault_envelope = None;
             st.vault_state = VaultState::NotInitialized;
             st.status = SyncStatusSnapshot::default();
-            handles
+
+            if !account_scope.trim().is_empty() && account_scope != "local" {
+                let _ = self.inner.keystore.clear_session(account_scope);
+            }
+            if let Some(prev) = active_scope {
+                if prev != account_scope && prev != "local" {
+                    let _ = self.inner.keystore.clear_session(&prev);
+                }
+            }
+
+            let projection_ok = self
+                .inner
+                .db
+                .apply_account_settings_projection("local")
+                .is_ok();
+            (
+                handles,
+                st.status.clone(),
+                st.vault_state.clone(),
+                projection_ok,
+            )
         };
 
         if let Some(w) = handles.0 {
@@ -530,20 +570,6 @@ impl SyncService {
             s.abort();
         }
 
-        if !account_scope.trim().is_empty() && account_scope != "local" {
-            let _ = self.inner.keystore.clear_session(account_scope);
-        }
-
-        let projection_ok = self
-            .inner
-            .db
-            .apply_account_settings_projection("local")
-            .is_ok();
-
-        let (status_ev, vault_ev) = {
-            let st = self.inner.lock_state();
-            (st.status.clone(), st.vault_state.clone())
-        };
         self.inner.events.emit(CoreEvent::SyncStatusChanged(status_ev));
         self.inner.events.emit(CoreEvent::VaultStateChanged(vault_ev));
         if projection_ok {
@@ -559,6 +585,7 @@ impl SyncService {
     /// Cancels background tasks and zeroizes in-memory vault keys without clearing keyring slots.
     pub fn shutdown(&self) {
         let handles = {
+            let _commit = self.inner.lock_commit();
             let mut st = self.inner.lock_state();
             let handles = st.stop_active_session();
             st.clear_vault_memory();
@@ -596,11 +623,11 @@ impl SyncService {
             },
         };
 
-        let Ok(mut meta) = self.inner.db.get_or_create_sync_meta(account_scope) else {
-            return;
-        };
-        meta.sync_base_url = normalized.clone();
-        if let Err(err) = self.inner.db.update_sync_meta(&meta) {
+        if let Err(err) = self
+            .inner
+            .db
+            .set_sync_base_url_meta(account_scope, normalized.as_deref())
+        {
             let cur = self.status().sync_base_url;
             self.inner.set_status_error(cur, err);
             return;
@@ -1283,7 +1310,7 @@ impl SyncService {
     ) -> Result<String, String> {
         let passphrase = Zeroizing::new(passphrase);
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client, device_id, server_user_id) =
+        let (epoch, vault_epoch, scope, client, device_id, server_user_id) =
             self.ensure_active_session_and_user_id().await?;
 
         let mut payload = VaultPayload {
@@ -1312,6 +1339,7 @@ impl SyncService {
         .map_err(|_| "Vault creation task failed".to_string())?
         .map_err(|e| redact_secret_text(&e, &[passphrase.as_str()]))?;
 
+        self.inner.ensure_epochs(epoch, vault_epoch)?;
         let recovery_formatted = Zeroizing::new(recovery_key.format());
         let resp = client
             .put_vault(&PutVaultRequest {
@@ -1327,8 +1355,7 @@ impl SyncService {
                 )
             })?;
 
-        self.inner.ensure_epoch(epoch)?;
-        self.persist_vault_unlocked(&scope, epoch, dek, resp.envelope, payload)?;
+        self.persist_vault_unlocked(&scope, epoch, vault_epoch, dek, resp.envelope, payload)?;
         Ok(recovery_formatted.as_str().to_string())
     }
 
@@ -1336,7 +1363,7 @@ impl SyncService {
     pub async fn unlock_vault_with_passphrase(&self, passphrase: String) -> Result<(), String> {
         let passphrase = Zeroizing::new(passphrase);
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client, _device_id, server_user_id) =
+        let (epoch, vault_epoch, scope, client, _device_id, server_user_id) =
             self.ensure_active_session_and_user_id().await?;
 
         let status = client.get_vault().await.map_err(|e| e.to_string())?;
@@ -1344,6 +1371,7 @@ impl SyncService {
             self.inner.clear_and_set_vault_state(
                 &scope,
                 epoch,
+                vault_epoch,
                 None,
                 VaultState::NotInitialized,
                 true,
@@ -1361,8 +1389,7 @@ impl SyncService {
         .map_err(|_| "Vault unlock task failed".to_string())?
         .map_err(|e| redact_secret_text(&e, &[passphrase.as_str()]))?;
 
-        self.inner.ensure_epoch(epoch)?;
-        self.persist_vault_unlocked(&scope, epoch, dek, envelope, payload)?;
+        self.persist_vault_unlocked(&scope, epoch, vault_epoch, dek, envelope, payload)?;
         Ok(())
     }
 
@@ -1370,7 +1397,7 @@ impl SyncService {
     pub async fn unlock_vault_with_recovery_key(&self, recovery_key: String) -> Result<(), String> {
         let recovery_raw = Zeroizing::new(recovery_key);
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client, _device_id, server_user_id) =
+        let (epoch, vault_epoch, scope, client, _device_id, server_user_id) =
             self.ensure_active_session_and_user_id().await?;
 
         let status = client.get_vault().await.map_err(|e| e.to_string())?;
@@ -1378,6 +1405,7 @@ impl SyncService {
             self.inner.clear_and_set_vault_state(
                 &scope,
                 epoch,
+                vault_epoch,
                 None,
                 VaultState::NotInitialized,
                 true,
@@ -1396,8 +1424,7 @@ impl SyncService {
         .map_err(|_| "Vault recovery task failed".to_string())?
         .map_err(|e| redact_secret_text(&e, &[recovery_raw.as_str()]))?;
 
-        self.inner.ensure_epoch(epoch)?;
-        self.persist_vault_unlocked(&scope, epoch, dek, envelope, payload)?;
+        self.persist_vault_unlocked(&scope, epoch, vault_epoch, dek, envelope, payload)?;
         Ok(())
     }
 
@@ -1432,7 +1459,7 @@ impl SyncService {
         validate_vault_entry_fields(&entry)?;
         let api_key_secret = Zeroizing::new(entry.api_key.clone());
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client, device_id, server_user_id) =
+        let (epoch, vault_epoch, scope, client, device_id, server_user_id) =
             self.ensure_active_session_and_user_id().await?;
 
         if entry.updated_at_ms <= 0 {
@@ -1463,6 +1490,7 @@ impl SyncService {
                         self.inner.clear_and_set_vault_state(
                             &scope,
                             epoch,
+                            vault_epoch,
                             Some(remote_env),
                             VaultState::Locked,
                             false,
@@ -1473,6 +1501,7 @@ impl SyncService {
                         self.inner.clear_and_set_vault_state(
                             &scope,
                             epoch,
+                            vault_epoch,
                             None,
                             VaultState::NotInitialized,
                             false,
@@ -1496,6 +1525,7 @@ impl SyncService {
                 self.inner.clear_and_set_vault_state(
                     &scope,
                     epoch,
+                    vault_epoch,
                     None,
                     VaultState::NotInitialized,
                     true,
@@ -1508,6 +1538,7 @@ impl SyncService {
                     self.inner.clear_and_set_vault_state(
                         &scope,
                         epoch,
+                        vault_epoch,
                         Some(remote_env),
                         VaultState::Locked,
                         true,
@@ -1523,6 +1554,7 @@ impl SyncService {
         let mut candidate_payload = base_payload;
 
         for attempt in 0..=MAX_VAULT_CONFLICT_RETRIES {
+            self.inner.ensure_epochs(epoch, vault_epoch)?;
             let next_version = current_env
                 .vault_version
                 .checked_add(1)
@@ -1546,10 +1578,10 @@ impl SyncService {
                 .await
             {
                 Ok(resp) => {
-                    self.inner.ensure_epoch(epoch)?;
                     self.persist_vault_unlocked(
                         &scope,
                         epoch,
+                        vault_epoch,
                         dek,
                         resp.envelope,
                         candidate_payload,
@@ -1572,6 +1604,7 @@ impl SyncService {
                             self.inner.clear_and_set_vault_state(
                                 &scope,
                                 epoch,
+                                vault_epoch,
                                 Some(*remote),
                                 VaultState::Locked,
                                 true,
@@ -1606,7 +1639,7 @@ impl SyncService {
         let current = Zeroizing::new(current_passphrase_or_recovery);
         let new_pass = Zeroizing::new(new_passphrase);
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client, device_id, server_user_id) =
+        let (epoch, vault_epoch, scope, client, device_id, server_user_id) =
             self.ensure_active_session_and_user_id().await?;
 
         let status = client.get_vault().await.map_err(|e| e.to_string())?;
@@ -1614,6 +1647,7 @@ impl SyncService {
             self.inner.clear_and_set_vault_state(
                 &scope,
                 epoch,
+                vault_epoch,
                 None,
                 VaultState::NotInitialized,
                 true,
@@ -1622,6 +1656,7 @@ impl SyncService {
         };
 
         for attempt in 0..=MAX_VAULT_CONFLICT_RETRIES {
+            self.inner.ensure_epochs(epoch, vault_epoch)?;
             let user_id_bg = server_user_id.clone();
             let env_bg = current_env.clone();
             let cur_bg = Zeroizing::new(current.as_str().to_string());
@@ -1650,6 +1685,7 @@ impl SyncService {
             .map_err(|_| "Vault passphrase change task failed".to_string())?
             .map_err(|e| redact_secret_text(&e, &[current.as_str(), new_pass.as_str()]))?;
 
+            self.inner.ensure_epochs(epoch, vault_epoch)?;
             let new_recovery_str = maybe_new_recovery.as_ref().map(|k| Zeroizing::new(k.format()));
             match client
                 .put_vault(&PutVaultRequest {
@@ -1660,8 +1696,14 @@ impl SyncService {
                 .await
             {
                 Ok(resp) => {
-                    self.inner.ensure_epoch(epoch)?;
-                    self.persist_vault_unlocked(&scope, epoch, dek, resp.envelope, payload)?;
+                    self.persist_vault_unlocked(
+                        &scope,
+                        epoch,
+                        vault_epoch,
+                        dek,
+                        resp.envelope,
+                        payload,
+                    )?;
                     return Ok(new_recovery_str.map(|s| s.as_str().to_string()));
                 }
                 Err(SyncClientError::VaultConflict { remote }) => {
@@ -1684,45 +1726,56 @@ impl SyncService {
 
     /// Zeroizes the in-memory DEK, clears cached vault keyring slots, and transitions to `Locked`.
     pub fn lock_vault(&self) {
-        let (scope, next_state) = {
+        let next_state = {
+            let _commit = self.inner.lock_commit();
             let mut st = self.inner.lock_state();
+            st.vault_epoch = st.vault_epoch.wrapping_add(1);
             st.clear_vault_memory();
             let scope = st.active.as_ref().map(|a| a.account_scope.clone());
+            if let Some(ref scope) = scope {
+                let _ = self.inner.keystore.clear_session(scope);
+            }
             let next = if st.vault_envelope.is_some() || scope.is_some() {
                 VaultState::Locked
             } else {
                 VaultState::NotInitialized
             };
             st.vault_state = next.clone();
-            (scope, next)
+            next
         };
-        if let Some(scope) = scope {
-            let _ = self.inner.keystore.clear_session(&scope);
-        }
         self.inner.events.emit(CoreEvent::VaultStateChanged(next_state));
     }
 
     /// Deletes the remote vault envelope and clears local cached vault keys.
     pub async fn reset_remote_vault(&self) -> Result<(), String> {
         let _guard = self.inner.vault_op_lock.lock().await;
-        let (epoch, scope, client) = {
+        let (epoch, vault_epoch, scope, client) = {
             let st = self.inner.lock_state();
             let active = st
                 .active
                 .as_ref()
                 .ok_or_else(|| "Sign in before managing the vault".to_string())?;
-            (active.epoch, active.account_scope.clone(), active.client.clone())
+            (
+                active.epoch,
+                st.vault_epoch,
+                active.account_scope.clone(),
+                active.client.clone(),
+            )
         };
 
         client.delete_vault().await.map_err(|e| e.to_string())?;
-        self.inner.ensure_epoch(epoch)?;
-        if let Ok(mut meta) = self.inner.db.get_or_create_sync_meta(&scope) {
-            meta.vault_version = 0;
-            let _ = self.inner.db.update_sync_meta(&meta);
+        {
+            let _commit = self.inner.lock_commit();
+            let st = self.inner.lock_state();
+            if st.session_epoch != epoch || st.vault_epoch != vault_epoch {
+                return Err("Vault state changed during operation".to_string());
+            }
+            let _ = self.inner.db.set_sync_vault_version_meta(&scope, 0);
         }
         self.inner.clear_and_set_vault_state(
             &scope,
             epoch,
+            vault_epoch,
             None,
             VaultState::NotInitialized,
             true,
@@ -1732,8 +1785,8 @@ impl SyncService {
 
     async fn ensure_active_session_and_user_id(
         &self,
-    ) -> Result<(u64, String, SyncHttpClient, String, String), String> {
-        let (epoch, scope, client, device_id, user_id) = {
+    ) -> Result<(u64, u64, String, SyncHttpClient, String, String), String> {
+        let (epoch, vault_epoch, scope, client, device_id, user_id) = {
             let st = self.inner.lock_state();
             let active = st
                 .active
@@ -1741,6 +1794,7 @@ impl SyncService {
                 .ok_or_else(|| "Sign in before managing the vault".to_string())?;
             (
                 active.epoch,
+                st.vault_epoch,
                 active.account_scope.clone(),
                 active.client.clone(),
                 active.device_id.clone(),
@@ -1749,7 +1803,7 @@ impl SyncService {
         };
 
         if let Some(uid) = user_id {
-            return Ok((epoch, scope, client, device_id, uid));
+            return Ok((epoch, vault_epoch, scope, client, device_id, uid));
         }
 
         if let Ok(meta) = self.inner.db.get_or_create_sync_meta(&scope) {
@@ -1759,46 +1813,57 @@ impl SyncService {
                     if let Some(active) = st.active.as_mut() {
                         active.server_user_id = Some(uid.clone());
                     }
+                    return Ok((epoch, st.vault_epoch, scope, client, device_id, uid));
                 }
-                return Ok((epoch, scope, client, device_id, uid));
+                return Err("Sync session ended".to_string());
             }
         }
 
         let _sync_guard = self.inner.sync_op_lock.lock().await;
         self.inner.ensure_epoch(epoch)?;
-        run_bootstrap(&self.inner, epoch, &scope, &client).await.map_err(|e| e.to_string())?;
+        run_bootstrap(&self.inner, epoch, &scope, &client)
+            .await
+            .map_err(|e| e.to_string())?;
+        let vault_epoch_after = {
+            let st = self.inner.lock_state();
+            if st.session_epoch != epoch {
+                return Err("Sync session ended".to_string());
+            }
+            st.vault_epoch
+        };
         let meta = self.inner.db.get_or_create_sync_meta(&scope)?;
         let uid = meta
             .server_user_id
             .ok_or_else(|| "Sync bootstrap did not return a user ID".to_string())?;
-        Ok((epoch, scope, client, device_id, uid))
+        Ok((epoch, vault_epoch_after, scope, client, device_id, uid))
     }
 
     fn persist_vault_unlocked(
         &self,
         scope: &str,
         epoch: u64,
+        vault_epoch: u64,
         dek: Zeroizing<[u8; 32]>,
         envelope: VaultEnvelope,
         payload: VaultPayload,
     ) -> Result<(), String> {
-        self.inner.keystore.save_dek(scope, &dek)?;
-        sync_active_entry_to_keystore(self.inner.keystore.as_ref(), scope, &payload)?;
-
-        if let Ok(mut meta) = self.inner.db.get_or_create_sync_meta(scope) {
-            meta.vault_version = envelope.vault_version as i64;
-            let _ = self.inner.db.update_sync_meta(&meta);
-        }
-
         let next_state = VaultState::Unlocked {
             version: envelope.vault_version,
             entry_count: payload.entries.len(),
         };
         let should_emit = {
+            let _commit = self.inner.lock_commit();
             let mut st = self.inner.lock_state();
-            if st.session_epoch != epoch {
-                return Err("Session changed during vault operation".to_string());
+            if st.session_epoch != epoch || st.vault_epoch != vault_epoch {
+                return Err("Vault state changed during operation".to_string());
             }
+            self.inner.keystore.save_dek(scope, &dek)?;
+            sync_active_entry_to_keystore(self.inner.keystore.as_ref(), scope, &payload)?;
+            let _ = self
+                .inner
+                .db
+                .set_sync_vault_version_meta(scope, envelope.vault_version as i64);
+
             let changed = st.vault_state != next_state;
             st.vault_dek = Some(dek);
             st.vault_envelope = Some(envelope);
@@ -1878,6 +1943,10 @@ impl SyncService {
 }
 
 impl SyncInner {
+    fn lock_commit(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.commit_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lock_state(&self) -> std::sync::MutexGuard<'_, MutableSyncState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1885,6 +1954,14 @@ impl SyncInner {
     fn ensure_epoch(&self, epoch: u64) -> Result<(), String> {
         if self.lock_state().session_epoch != epoch {
             return Err("Sync session ended".to_string());
+        }
+        Ok(())
+    }
+
+    fn ensure_epochs(&self, session_epoch: u64, vault_epoch: u64) -> Result<(), String> {
+        let st = self.lock_state();
+        if st.session_epoch != session_epoch || st.vault_epoch != vault_epoch {
+            return Err("Vault state changed during operation".to_string());
         }
         Ok(())
     }
@@ -1960,51 +2037,63 @@ impl SyncInner {
         &self,
         account_scope: &str,
         epoch: u64,
+        vault_epoch: u64,
         envelope: Option<VaultEnvelope>,
         next_state: VaultState,
         clear_keystore: bool,
-    ) {
-        if clear_keystore {
-            let _ = self.keystore.clear_session(account_scope);
-        }
-        let emit = {
+    ) -> Option<u64> {
+        let (emit, new_vault_epoch) = {
+            let _commit = self.lock_commit();
             let mut st = self.lock_state();
-            if st.session_epoch != epoch {
-                return;
+            if st.session_epoch != epoch || st.vault_epoch != vault_epoch {
+                return None;
+            }
+            if clear_keystore {
+                st.vault_epoch = st.vault_epoch.wrapping_add(1);
+                let _ = self.keystore.clear_session(account_scope);
+            }
+            if let Some(ref env) = envelope {
+                let _ = self
+                    .db
+                    .set_sync_vault_version_meta(account_scope, env.vault_version as i64);
+            } else if matches!(next_state, VaultState::NotInitialized) {
+                let _ = self.db.set_sync_vault_version_meta(account_scope, 0);
             }
             st.clear_vault_memory();
             st.vault_envelope = envelope;
             let changed = st.vault_state != next_state;
             st.vault_state = next_state.clone();
-            changed
+            (changed, st.vault_epoch)
         };
         if emit {
             self.events.emit(CoreEvent::VaultStateChanged(next_state));
         }
+        Some(new_vault_epoch)
     }
 
     fn reconcile_remote_vault(
         &self,
         account_scope: &str,
         epoch: u64,
+        vault_epoch: u64,
         server_user_id: &str,
         remote: Option<VaultEnvelope>,
-    ) {
+    ) -> Option<u64> {
         let Some(env) = remote else {
-            self.clear_and_set_vault_state(
+            return self.clear_and_set_vault_state(
                 account_scope,
                 epoch,
+                vault_epoch,
                 None,
                 VaultState::NotInitialized,
                 true,
             );
-            return;
         };
 
         let candidate_dek = {
             let st = self.lock_state();
-            if st.session_epoch != epoch {
-                return;
+            if st.session_epoch != epoch || st.vault_epoch != vault_epoch {
+                return None;
             }
             st.vault_dek
                 .as_ref()
@@ -2019,48 +2108,56 @@ impl SyncInner {
         };
 
         let Some(dek) = candidate_dek else {
-            self.clear_and_set_vault_state(
+            return self.clear_and_set_vault_state(
                 account_scope,
                 epoch,
+                vault_epoch,
                 Some(env),
                 VaultState::Locked,
                 false,
             );
-            return;
         };
 
         match decrypt_payload_with_dek(server_user_id, &dek, &env) {
             Ok(payload) => {
-                let _ = sync_active_entry_to_keystore(self.keystore.as_ref(), account_scope, &payload);
                 let next_state = VaultState::Unlocked {
                     version: env.vault_version,
                     entry_count: payload.entries.len(),
                 };
-                let emit = {
+                let (emit, current_vault_epoch) = {
+                    let _commit = self.lock_commit();
                     let mut st = self.lock_state();
-                    if st.session_epoch != epoch {
-                        return;
+                    if st.session_epoch != epoch || st.vault_epoch != vault_epoch {
+                        return None;
                     }
+                    let _ = sync_active_entry_to_keystore(
+                        self.keystore.as_ref(),
+                        account_scope,
+                        &payload,
+                    );
+                    let _ = self
+                        .db
+                        .set_sync_vault_version_meta(account_scope, env.vault_version as i64);
                     let changed = st.vault_state != next_state;
                     st.vault_dek = Some(dek);
                     st.vault_envelope = Some(env);
                     st.vault_payload = Some(payload);
                     st.vault_state = next_state.clone();
-                    changed
+                    (changed, st.vault_epoch)
                 };
                 if emit {
                     self.events.emit(CoreEvent::VaultStateChanged(next_state));
                 }
+                Some(current_vault_epoch)
             }
-            Err(_) => {
-                self.clear_and_set_vault_state(
-                    account_scope,
-                    epoch,
-                    Some(env),
-                    VaultState::Locked,
-                    true,
-                );
-            }
+            Err(_) => self.clear_and_set_vault_state(
+                account_scope,
+                epoch,
+                vault_epoch,
+                Some(env),
+                VaultState::Locked,
+                true,
+            ),
         }
     }
 }
@@ -2259,67 +2356,77 @@ async fn run_bootstrap(
     account_scope: &str,
     client: &SyncHttpClient,
 ) -> Result<(), SyncClientError> {
+    let vault_epoch = {
+        let st = inner.lock_state();
+        if st.session_epoch != epoch {
+            return Ok(());
+        }
+        st.vault_epoch
+    };
+
     let resp = client.bootstrap(Some(BOOTSTRAP_MESSAGE_LIMIT)).await?;
-    if inner.lock_state().session_epoch != epoch {
-        return Ok(());
-    }
-
-    let mut applied_keys = Vec::new();
-    for setting in &resp.settings {
-        if validate_setting_payload(&setting.key, &setting.value_json).is_err() {
-            continue;
-        }
-        // Cloud wins on initial bootstrap.
-        let kv = StoredSyncKv {
-            account_scope: account_scope.to_string(),
-            key: setting.key.clone(),
-            value_json: setting.value_json.clone(),
-            updated_at_ms: setting.updated_at_ms,
-            server_version: setting.version as i64,
-            server_seq: setting.server_seq as i64,
-        };
-        if inner.db.upsert_sync_kv(&kv).is_ok() {
-            applied_keys.push(setting.key.clone());
-        }
-    }
-
-    let had_threads_or_msgs = !resp.ai_threads.is_empty() || !resp.ai_messages.is_empty();
-    for t in &resp.ai_threads {
-        let _ = inner.db.upsert_ai_thread(&thread_dto_to_stored(account_scope, t));
-    }
-    for m in &resp.ai_messages {
-        let _ = inner.db.upsert_ai_message(&message_dto_to_stored(account_scope, m));
-    }
-
-    let _ = inner.db.apply_account_settings_projection(account_scope);
-
-    let mut meta = inner
-        .db
-        .get_or_create_sync_meta(account_scope)
-        .map_err(SyncClientError::Server)?;
-    meta.server_user_id = Some(resp.user_id.clone());
-    meta.last_seq = resp.latest_seq as i64;
-    meta.last_synced_at_ms = Some(now_ms());
-    meta.vault_version = resp
+    let vault_version = resp
         .vault
         .as_ref()
         .map(|v| v.vault_version as i64)
         .unwrap_or(0);
-    inner
-        .db
-        .update_sync_meta(&meta)
-        .map_err(SyncClientError::Server)?;
-
-    {
+    let had_threads_or_msgs = !resp.ai_threads.is_empty() || !resp.ai_messages.is_empty();
+    let mut applied_keys = Vec::new();
+    let committed = {
+        let _commit = inner.lock_commit();
         let mut st = inner.lock_state();
-        if st.session_epoch == epoch {
-            if let Some(active) = st.active.as_mut() {
-                active.server_user_id = Some(resp.user_id.clone());
+        if st.session_epoch != epoch {
+            return Ok(());
+        }
+
+        for setting in &resp.settings {
+            if validate_setting_payload(&setting.key, &setting.value_json).is_err() {
+                continue;
+            }
+            // Cloud wins on initial bootstrap.
+            let kv = StoredSyncKv {
+                account_scope: account_scope.to_string(),
+                key: setting.key.clone(),
+                value_json: setting.value_json.clone(),
+                updated_at_ms: setting.updated_at_ms,
+                server_version: setting.version as i64,
+                server_seq: setting.server_seq as i64,
+            };
+            if inner.db.upsert_sync_kv(&kv).is_ok() {
+                applied_keys.push(setting.key.clone());
             }
         }
+
+        for t in &resp.ai_threads {
+            let _ = inner.db.upsert_ai_thread(&thread_dto_to_stored(account_scope, t));
+        }
+        for m in &resp.ai_messages {
+            let _ = inner.db.upsert_ai_message(&message_dto_to_stored(account_scope, m));
+        }
+
+        let _ = inner.db.apply_account_settings_projection(account_scope);
+
+        if let Err(err) = inner.db.set_sync_bootstrap_meta(
+            account_scope,
+            &resp.user_id,
+            resp.latest_seq as i64,
+            now_ms(),
+            vault_version,
+        ) {
+            return Err(SyncClientError::Server(err));
+        }
+
+        if let Some(active) = st.active.as_mut() {
+            active.server_user_id = Some(resp.user_id.clone());
+        }
+        true
+    };
+
+    if !committed {
+        return Ok(());
     }
 
-    inner.reconcile_remote_vault(account_scope, epoch, &resp.user_id, resp.vault);
+    inner.reconcile_remote_vault(account_scope, epoch, vault_epoch, &resp.user_id, resp.vault);
 
     if !applied_keys.is_empty() {
         inner
@@ -2347,6 +2454,14 @@ async fn run_delta_pull(
         return run_bootstrap(inner, epoch, account_scope, client).await;
     };
 
+    let mut reconcile_vault_epoch = {
+        let st = inner.lock_state();
+        if st.session_epoch != epoch {
+            return Ok(());
+        }
+        st.vault_epoch
+    };
+
     let mut since_seq = meta.last_seq.max(0) as u64;
     let mut any_settings_written = false;
     let mut remote_setting_keys: Vec<String> = Vec::new();
@@ -2371,6 +2486,7 @@ async fn run_delta_pull(
             apply_change_item(
                 inner,
                 epoch,
+                &mut reconcile_vault_epoch,
                 account_scope,
                 &server_user_id,
                 item,
@@ -2392,26 +2508,35 @@ async fn run_delta_pull(
         since_seq = max_seq;
     }
 
-    if any_settings_written {
-        let _ = inner.db.apply_account_settings_projection(account_scope);
-    }
+    let committed = {
+        let _commit = inner.lock_commit();
+        let st = inner.lock_state();
+        if st.session_epoch != epoch {
+            return Ok(());
+        }
+        if any_settings_written {
+            let _ = inner.db.apply_account_settings_projection(account_scope);
+        }
+        if let Err(err) = inner
+            .db
+            .set_sync_cursor_meta(account_scope, since_seq as i64, now_ms())
+        {
+            return Err(SyncClientError::Server(err));
+        }
+        true
+    };
 
-    meta.last_seq = since_seq as i64;
-    meta.last_synced_at_ms = Some(now_ms());
-    inner
-        .db
-        .update_sync_meta(&meta)
-        .map_err(SyncClientError::Server)?;
-
-    if !remote_setting_keys.is_empty() {
-        remote_setting_keys.sort();
-        remote_setting_keys.dedup();
-        inner.events.emit(CoreEvent::SyncSettingsApplied {
-            keys: remote_setting_keys,
-        });
-    }
-    if remote_threads_changed {
-        inner.events.emit(CoreEvent::AiThreadsUpdated);
+    if committed {
+        if !remote_setting_keys.is_empty() {
+            remote_setting_keys.sort();
+            remote_setting_keys.dedup();
+            inner.events.emit(CoreEvent::SyncSettingsApplied {
+                keys: remote_setting_keys,
+            });
+        }
+        if remote_threads_changed {
+            inner.events.emit(CoreEvent::AiThreadsUpdated);
+        }
     }
     Ok(())
 }
@@ -2420,6 +2545,7 @@ async fn run_delta_pull(
 fn apply_change_item(
     inner: &Arc<SyncInner>,
     epoch: u64,
+    reconcile_vault_epoch: &mut u64,
     account_scope: &str,
     server_user_id: &str,
     item: SyncChangeItem,
@@ -2432,12 +2558,28 @@ fn apply_change_item(
     match (item.entity_type, item.op, item.data) {
         (SyncEntityType::Vault, SyncOp::Delete, _) => {
             meta.vault_version = 0;
-            inner.reconcile_remote_vault(account_scope, epoch, server_user_id, None);
+            if let Some(next_ve) = inner.reconcile_remote_vault(
+                account_scope,
+                epoch,
+                *reconcile_vault_epoch,
+                server_user_id,
+                None,
+            ) {
+                *reconcile_vault_epoch = next_ve;
+            }
         }
         (SyncEntityType::Vault, SyncOp::Upsert, Some(val)) => {
             if let Ok(env) = serde_json::from_value::<VaultEnvelope>(val) {
                 meta.vault_version = env.vault_version as i64;
-                inner.reconcile_remote_vault(account_scope, epoch, server_user_id, Some(env));
+                if let Some(next_ve) = inner.reconcile_remote_vault(
+                    account_scope,
+                    epoch,
+                    *reconcile_vault_epoch,
+                    server_user_id,
+                    Some(env),
+                ) {
+                    *reconcile_vault_epoch = next_ve;
+                }
             }
         }
         (SyncEntityType::Setting, _, Some(val)) => {
@@ -2448,7 +2590,10 @@ fn apply_change_item(
                         .get_sync_kv(account_scope, &s.key)
                         .ok()
                         .flatten()
-                        .map(|cur| s.server_seq as i64 >= cur.server_seq)
+                        .map(|cur| {
+                            s.server_seq as i64 >= cur.server_seq
+                                && s.updated_at_ms >= cur.updated_at_ms
+                        })
                         .unwrap_or(true);
                     if should_apply {
                         let kv = StoredSyncKv {
@@ -2566,6 +2711,7 @@ async fn drain_outbox(
 
         match process_outbox_item(
             inner,
+            epoch,
             account_scope,
             client,
             &item,
@@ -2607,6 +2753,7 @@ enum OutboxOutcome {
 
 async fn process_outbox_item(
     inner: &Arc<SyncInner>,
+    epoch: u64,
     account_scope: &str,
     client: &SyncHttpClient,
     item: &SyncOutboxItem,
@@ -2649,19 +2796,35 @@ async fn process_outbox_item(
                 .upsert_setting(&item.entity_id, &req)
                 .await
                 .map_err(OutboxOutcome::Failed)?;
-            let _ = inner.db.upsert_sync_kv(&StoredSyncKv {
-                account_scope: account_scope.to_string(),
-                key: resp.key.clone(),
-                value_json: resp.value_json,
-                updated_at_ms: resp.updated_at_ms,
-                server_version: resp.version as i64,
-                server_seq: resp.server_seq as i64,
-            });
-            if !resp.applied {
-                let _ = inner.db.apply_account_settings_projection(account_scope);
-                inner.events.emit(CoreEvent::SyncSettingsApplied {
-                    keys: vec![resp.key],
-                });
+            let emit_key = {
+                let _commit = inner.lock_commit();
+                let st = inner.lock_state();
+                let has_newer =
+                    has_newer_setting_outbox(&inner.db, account_scope, &item.entity_id, item.seq)
+                        .unwrap_or(true);
+                if st.session_epoch == epoch && !has_newer {
+                    let _ = inner.db.upsert_sync_kv(&StoredSyncKv {
+                        account_scope: account_scope.to_string(),
+                        key: resp.key.clone(),
+                        value_json: resp.value_json,
+                        updated_at_ms: resp.updated_at_ms,
+                        server_version: resp.version as i64,
+                        server_seq: resp.server_seq as i64,
+                    });
+                    if !resp.applied {
+                        let _ = inner.db.apply_account_settings_projection(account_scope);
+                        Some(resp.key)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(key) = emit_key {
+                inner
+                    .events
+                    .emit(CoreEvent::SyncSettingsApplied { keys: vec![key] });
             }
             let _ = inner.db.mark_outbox_done(item.seq);
             Ok(())
@@ -2792,21 +2955,31 @@ async fn process_outbox_item(
                 })?;
 
             // Block dependent message until thread and ALL referenced media_upload outbox items commit.
-            if blocked_thread_ids.contains(&req.thread_id)
-                || has_pending_outbox_dependency(&inner.db, account_scope, "ai_thread", &req.thread_id)
-            {
+            // Fail closed on SQLite errors so dependent messages never fire prematurely.
+            if blocked_thread_ids.contains(&req.thread_id) {
                 return Err(OutboxOutcome::Deferred);
             }
+            match has_pending_outbox_dependency(
+                &inner.db,
+                account_scope,
+                "ai_thread",
+                &req.thread_id,
+            ) {
+                Ok(false) => {}
+                Ok(true) | Err(_) => return Err(OutboxOutcome::Deferred),
+            }
             for att in &req.attachments {
-                if blocked_media_ids.contains(&att.media_id)
-                    || has_pending_outbox_dependency(
-                        &inner.db,
-                        account_scope,
-                        "media_upload",
-                        &att.media_id,
-                    )
-                {
+                if blocked_media_ids.contains(&att.media_id) {
                     return Err(OutboxOutcome::Deferred);
+                }
+                match has_pending_outbox_dependency(
+                    &inner.db,
+                    account_scope,
+                    "media_upload",
+                    &att.media_id,
+                ) {
+                    Ok(false) => {}
+                    Ok(true) | Err(_) => return Err(OutboxOutcome::Deferred),
                 }
             }
 
@@ -2836,7 +3009,7 @@ fn has_pending_outbox_dependency(
     account_scope: &str,
     entity_type: &str,
     entity_id: &str,
-) -> bool {
+) -> Result<bool, String> {
     db.with_conn(|conn| {
         conn.query_row(
             "SELECT 1 FROM sync_outbox
@@ -2848,9 +3021,27 @@ fn has_pending_outbox_dependency(
         .optional()
         .map_err(|e| format!("failed to check outbox dependency: {e}"))
     })
-    .ok()
-    .flatten()
-    .is_some()
+    .map(|opt| opt.is_some())
+}
+
+fn has_newer_setting_outbox(
+    db: &Database,
+    account_scope: &str,
+    key: &str,
+    seq: i64,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT 1 FROM sync_outbox
+             WHERE account_scope = ?1 AND entity_type = 'setting' AND entity_id = ?2 AND seq > ?3
+             LIMIT 1",
+            params![account_scope, key, seq],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|e| format!("failed to check newer setting outbox item: {e}"))
+    })
+    .map(|opt| opt.is_some())
 }
 
 fn record_outbox_failure(db: &Database, item: &SyncOutboxItem, err: &SyncClientError) {
@@ -2866,20 +3057,97 @@ fn record_outbox_failure(db: &Database, item: &SyncOutboxItem, err: &SyncClientE
     let _ = db.mark_outbox_retry(item.seq, next_retry, &err.to_string());
 }
 
-fn next_worker_sleep_duration(db: &Database, account_scope: &str) -> Duration {
-    let next_retry: Option<i64> = db
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT MIN(next_retry_at_ms) FROM sync_outbox WHERE account_scope = ?1",
-                params![account_scope],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .map_err(|e| format!("failed to query min next_retry_at_ms: {e}"))
-        })
-        .ok()
-        .flatten();
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageDepsOnly {
+    thread_id: String,
+    #[serde(default)]
+    attachments: Vec<AttachmentIdOnly>,
+}
 
-    let Some(target_ms) = next_retry else {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentIdOnly {
+    media_id: String,
+}
+
+fn next_worker_sleep_duration(db: &Database, account_scope: &str) -> Duration {
+    let rows: Vec<(String, String, String, i64, String)> = db
+        .with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT entity_type, entity_id, op, next_retry_at_ms,
+                            CASE WHEN entity_type = 'ai_message' AND op = 'upsert'
+                                 THEN payload_json ELSE '' END
+                     FROM sync_outbox
+                     WHERE account_scope = ?1",
+                )
+                .map_err(|e| format!("failed to prepare next_worker_sleep_duration: {e}"))?;
+            let iter = stmt
+                .query_map(params![account_scope], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(|e| format!("failed to query sync_outbox retries: {e}"))?;
+            let mut out = Vec::new();
+            for item in iter {
+                out.push(item.map_err(|e| format!("failed to read sync_outbox retry row: {e}"))?);
+            }
+            Ok(out)
+        })
+        .unwrap_or_default();
+
+    if rows.is_empty() {
+        return WORKER_IDLE_POLL;
+    }
+
+    let mut thread_retry: HashMap<&str, i64> = HashMap::new();
+    let mut media_retry: HashMap<&str, i64> = HashMap::new();
+    for (entity_type, entity_id, _op, next_retry_at_ms, _) in &rows {
+        match entity_type.as_str() {
+            "ai_thread" => {
+                thread_retry
+                    .entry(entity_id.as_str())
+                    .and_modify(|v| *v = (*v).max(*next_retry_at_ms))
+                    .or_insert(*next_retry_at_ms);
+            }
+            "media_upload" => {
+                media_retry
+                    .entry(entity_id.as_str())
+                    .and_modify(|v| *v = (*v).max(*next_retry_at_ms))
+                    .or_insert(*next_retry_at_ms);
+            }
+            _ => {}
+        }
+    }
+
+    let mut min_ready: Option<i64> = None;
+    for (entity_type, _entity_id, op, next_retry_at_ms, payload_json) in &rows {
+        let mut effective = *next_retry_at_ms;
+        if entity_type == "ai_message" && op == "upsert" {
+            if let Ok(deps) = serde_json::from_str::<MessageDepsOnly>(payload_json) {
+                if let Some(&t_retry) = thread_retry.get(deps.thread_id.as_str()) {
+                    effective = effective.max(t_retry);
+                }
+                for att in &deps.attachments {
+                    if let Some(&m_retry) = media_retry.get(att.media_id.as_str()) {
+                        effective = effective.max(m_retry);
+                    }
+                }
+            }
+        }
+        min_ready = Some(match min_ready {
+            Some(cur) => cur.min(effective),
+            None => effective,
+        });
+    }
+
+    let Some(target_ms) = min_ready else {
         return WORKER_IDLE_POLL;
     };
     let diff = target_ms.saturating_sub(now_ms());
@@ -2974,15 +3242,11 @@ fn validate_vault_entry_fields(entry: &VaultEntry) -> Result<(), String> {
     if entry.id.trim().is_empty() {
         return Err("Vault entry ID must not be empty".to_string());
     }
-    let _ = validate_sync_base_url(&entry.base_url)
-        .map_err(|_| "Invalid AI provider URL".to_string())?;
-    if !matches!(
-        entry.protocol.trim().to_ascii_lowercase().as_str(),
-        "chat" | "responses"
-    ) {
-        return Err("Invalid AI provider protocol in vault entry".to_string());
-    }
-    Ok(())
+    let entry_json = Zeroizing::new(
+        serde_json::to_string(entry)
+            .map_err(|_| "Failed to serialize vault entry".to_string())?,
+    );
+    ai_credentials::validate_vault_active_entry(&entry_json)
 }
 
 fn sync_active_entry_to_keystore(
@@ -3033,4 +3297,296 @@ fn now_ms() -> i64 {
 #[allow(dead_code)]
 pub(crate) fn media_cache_path_for(cache_dir: &Path, media_id: &str, ext: &str) -> PathBuf {
     cache_dir.join(format!("{media_id}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct TestKeyStore {
+        deks: Mutex<HashMap<String, [u8; 32]>>,
+        active: Mutex<HashMap<String, String>>,
+    }
+
+    impl VaultKeyStore for TestKeyStore {
+        fn save_dek(&self, account_scope: &str, dek: &[u8; 32]) -> Result<(), String> {
+            self.deks
+                .lock()
+                .unwrap()
+                .insert(account_scope.to_string(), *dek);
+            Ok(())
+        }
+
+        fn load_dek(&self, account_scope: &str) -> Result<Option<[u8; 32]>, String> {
+            Ok(self.deks.lock().unwrap().get(account_scope).copied())
+        }
+
+        fn clear_dek(&self, account_scope: &str) -> Result<(), String> {
+            self.deks.lock().unwrap().remove(account_scope);
+            Ok(())
+        }
+
+        fn save_active_entry(&self, account_scope: &str, entry_json: &str) -> Result<(), String> {
+            self.active
+                .lock()
+                .unwrap()
+                .insert(account_scope.to_string(), entry_json.to_string());
+            Ok(())
+        }
+
+        fn load_active_entry(&self, account_scope: &str) -> Result<Option<String>, String> {
+            Ok(self.active.lock().unwrap().get(account_scope).cloned())
+        }
+
+        fn clear_active_entry(&self, account_scope: &str) -> Result<(), String> {
+            self.active.lock().unwrap().remove(account_scope);
+            Ok(())
+        }
+
+        fn clear_session(&self, account_scope: &str) -> Result<(), String> {
+            self.clear_dek(account_scope)?;
+            self.clear_active_entry(account_scope)
+        }
+
+        fn load_local_ai_provider(&self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn test_stale_vault_epoch_cannot_undo_lock_or_sign_out() {
+        let dir = std::env::temp_dir().join(format!("orca-engine-epoch-{}", Uuid::new_v4()));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Arc::new(Database::open_isolated(&paths).expect("open temp db"));
+        let ks = Arc::new(TestKeyStore::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let events = EventSink::new_for_test(Arc::new(|| {}));
+        let svc = SyncService::new_with_keystore(
+            Arc::clone(&db),
+            &paths,
+            rt.handle().clone(),
+            events,
+            Arc::clone(&ks) as Arc<dyn VaultKeyStore>,
+        );
+
+        let scope = "acct:deadbeef";
+        let payload = VaultPayload {
+            schema_version: 1,
+            active_entry_id: Some("e1".into()),
+            active_entry_updated_at_ms: 100,
+            entries: vec![VaultEntry {
+                id: "e1".into(),
+                label: "Key".into(),
+                base_url: "https://api.openai.com/v1".into(),
+                api_key: "sk-test-epoch".into(),
+                model: "gpt-4.1".into(),
+                protocol: "responses".into(),
+                updated_at_ms: 100,
+            }],
+        };
+        let (env, dek, _rk) = create_vault_envelope("user-1", "long-passphrase-1234", &payload, 100)
+            .expect("create envelope");
+
+        // Record stale epochs BEFORE lock_vault().
+        let (stale_session_epoch, stale_vault_epoch) = {
+            let mut st = svc.inner.lock_state();
+            st.vault_dek = Some(Zeroizing::new(*dek));
+            st.vault_envelope = Some(env.clone());
+            st.vault_state = VaultState::Unlocked {
+                version: 1,
+                entry_count: 1,
+            };
+            ks.save_dek(scope, &dek).unwrap();
+            sync_active_entry_to_keystore(ks.as_ref(), scope, &payload).unwrap();
+            (st.session_epoch, st.vault_epoch)
+        };
+
+        // Simulate user locking vault while an unlock/reconcile is in flight.
+        svc.lock_vault();
+        let _ = ks.clear_session(scope);
+        assert_eq!(svc.vault_state(), VaultState::Locked);
+        assert!(ks.load_dek(scope).unwrap().is_none());
+        assert!(ks.load_active_entry(scope).unwrap().is_none());
+
+        // Stale persist_vault_unlocked MUST reject and leave keystore empty + Locked.
+        let res = svc.persist_vault_unlocked(
+            scope,
+            stale_session_epoch,
+            stale_vault_epoch,
+            Zeroizing::new(*dek),
+            env.clone(),
+            payload.clone(),
+        );
+        assert!(res.is_err());
+        assert_eq!(svc.vault_state(), VaultState::Locked);
+        assert!(ks.load_dek(scope).unwrap().is_none());
+        assert!(ks.load_active_entry(scope).unwrap().is_none());
+
+        // Stale reconcile_remote_vault MUST also reject and leave keystore empty + Locked.
+        let reconciled = svc.inner.reconcile_remote_vault(
+            scope,
+            stale_session_epoch,
+            stale_vault_epoch,
+            "user-1",
+            Some(env),
+        );
+        assert!(reconciled.is_none());
+        assert_eq!(svc.vault_state(), VaultState::Locked);
+        assert!(ks.load_dek(scope).unwrap().is_none());
+        assert!(ks.load_active_entry(scope).unwrap().is_none());
+
+        // After stop_and_sign_out, stale epochs remain rejected and state stays NotInitialized.
+        svc.stop_and_sign_out(scope);
+        assert_eq!(svc.vault_state(), VaultState::NotInitialized);
+        assert!(svc
+            .persist_vault_unlocked(
+                scope,
+                stale_session_epoch,
+                stale_vault_epoch,
+                dek,
+                VaultEnvelope {
+                    envelope_version: 1,
+                    vault_version: 1,
+                    cipher: "aes-256-gcm".into(),
+                    payload_nonce_b64: String::new(),
+                    payload_ciphertext_b64: String::new(),
+                    passphrase_slot: orca_sync_protocol::dto::KdfSlot {
+                        kdf: "pbkdf2-hmac-sha256".into(),
+                        iterations: Some(600_000),
+                        salt_b64: String::new(),
+                        nonce_b64: String::new(),
+                        wrapped_dek_b64: String::new(),
+                    },
+                    recovery_slot: orca_sync_protocol::dto::KdfSlot {
+                        kdf: "hkdf-sha256".into(),
+                        iterations: None,
+                        salt_b64: String::new(),
+                        nonce_b64: String::new(),
+                        wrapped_dek_b64: String::new(),
+                    },
+                    updated_at_ms: 100,
+                },
+                payload,
+            )
+            .is_err());
+        assert_eq!(svc.vault_state(), VaultState::NotInitialized);
+        assert!(ks.load_dek(scope).unwrap().is_none());
+
+        drop(svc);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_next_worker_sleep_duration_respects_blocker_backoff() {
+        let dir = std::env::temp_dir().join(format!("orca-engine-sleep-{}", Uuid::new_v4()));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Database::open_isolated(&paths).expect("open temp db");
+        let scope = "acct:sleep";
+        let now = now_ms();
+
+        let media_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let media_seq = db
+            .enqueue_sync_outbox(scope, "media_upload", &media_id, "upsert", "{}", now)
+            .unwrap();
+        db.mark_outbox_retry(media_seq, now + 5_000, "temporary 503")
+            .unwrap();
+
+        let msg_payload = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "threadId": thread_id,
+            "role": "user",
+            "content": "hello",
+            "attachments": [{
+                "mediaId": media_id,
+                "mimeType": "image/webp",
+                "sizeBytes": 100
+            }],
+            "createdAtMs": now,
+            "originDeviceId": "dev-1"
+        })
+        .to_string();
+        db.enqueue_sync_outbox(scope, "ai_message", "m1", "upsert", &msg_payload, now)
+            .unwrap();
+
+        // Dependent ai_message has next_retry_at_ms == 0, but blocker media_upload backs off ~5s.
+        let dur = next_worker_sleep_duration(&db, scope);
+        assert!(
+            dur >= Duration::from_millis(3_000) && dur <= Duration::from_millis(5_500),
+            "expected sleep near blocker backoff (~5s), got {dur:?}"
+        );
+
+        // Poisoned blocker (300s) clamps to MAX_BACKOFF_MS (30s), never 50ms busy-loop.
+        db.mark_outbox_retry(media_seq, now + POISON_RETRY_DELAY_MS, "400 bad")
+            .unwrap();
+        let poisoned_dur = next_worker_sleep_duration(&db, scope);
+        assert_eq!(poisoned_dur, Duration::from_millis(MAX_BACKOFF_MS as u64));
+
+        // Unrelated ready item wakes immediately (50ms).
+        db.enqueue_sync_outbox(
+            scope,
+            "setting",
+            "orca_theme",
+            "upsert",
+            r#"{"key":"orca_theme","valueJson":"\"dark\"","updatedAtMs":10,"originDeviceId":"dev-1"}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(next_worker_sleep_duration(&db, scope), Duration::from_millis(50));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_has_pending_outbox_dependency_fails_closed_and_detects_newer_setting() {
+        let dir = std::env::temp_dir().join(format!("orca-engine-dep-{}", Uuid::new_v4()));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Database::open_isolated(&paths).expect("open temp db");
+        let scope = "acct:dep";
+
+        let s1 = db
+            .enqueue_sync_outbox(
+                scope,
+                "setting",
+                "orca_theme",
+                "upsert",
+                r#"{"key":"orca_theme","valueJson":"\"dark\"","updatedAtMs":10,"originDeviceId":"d"}"#,
+                10,
+            )
+            .unwrap();
+        assert!(!has_newer_setting_outbox(&db, scope, "orca_theme", s1).unwrap());
+        let _s2 = db
+            .enqueue_sync_outbox(
+                scope,
+                "setting",
+                "orca_theme",
+                "upsert",
+                r#"{"key":"orca_theme","valueJson":"\"light\"","updatedAtMs":20,"originDeviceId":"d"}"#,
+                20,
+            )
+            .unwrap();
+        assert!(has_newer_setting_outbox(&db, scope, "orca_theme", s1).unwrap());
+
+        assert!(!has_pending_outbox_dependency(&db, scope, "media_upload", "missing").unwrap());
+        db.enqueue_sync_outbox(scope, "media_upload", "m-pending", "upsert", "{}", 30)
+            .unwrap();
+        assert!(has_pending_outbox_dependency(&db, scope, "media_upload", "m-pending").unwrap());
+
+        // Dropping sync_outbox forces a SQLite error -> must return Err (fail-closed).
+        db.with_conn(|conn| {
+            conn.execute("DROP TABLE sync_outbox", [])
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(has_pending_outbox_dependency(&db, scope, "media_upload", "m-pending").is_err());
+        assert!(has_newer_setting_outbox(&db, scope, "orca_theme", s1).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

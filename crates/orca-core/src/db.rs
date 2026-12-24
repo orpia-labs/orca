@@ -1053,7 +1053,8 @@ impl Database {
                 value_json = excluded.value_json,
                 updated_at_ms = excluded.updated_at_ms,
                 server_version = excluded.server_version,
-                server_seq = excluded.server_seq",
+                server_seq = excluded.server_seq
+             WHERE excluded.updated_at_ms >= sync_kv_state.updated_at_ms",
             params![
                 entry.account_scope,
                 entry.key,
@@ -1326,6 +1327,84 @@ impl Database {
             ],
         )
         .map_err(|e| format!("failed to update sync_meta for '{}': {e}", meta.account_scope))?;
+        Ok(())
+    }
+
+    pub fn set_sync_base_url_meta(
+        &self,
+        account_scope: &str,
+        sync_base_url: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta SET sync_base_url = ?2 WHERE account_scope = ?1",
+            params![account_scope, sync_base_url],
+        )
+        .map_err(|e| format!("failed to update sync_base_url for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_vault_version_meta(
+        &self,
+        account_scope: &str,
+        vault_version: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta SET vault_version = ?2 WHERE account_scope = ?1",
+            params![account_scope, vault_version],
+        )
+        .map_err(|e| format!("failed to update vault_version for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_cursor_meta(
+        &self,
+        account_scope: &str,
+        last_seq: i64,
+        last_synced_at_ms: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta
+             SET last_seq = MAX(last_seq, ?2),
+                 last_synced_at_ms = ?3
+             WHERE account_scope = ?1",
+            params![account_scope, last_seq, last_synced_at_ms],
+        )
+        .map_err(|e| format!("failed to update sync cursor for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_sync_bootstrap_meta(
+        &self,
+        account_scope: &str,
+        server_user_id: &str,
+        last_seq: i64,
+        last_synced_at_ms: i64,
+        vault_version: i64,
+    ) -> Result<(), String> {
+        let _ = self.get_or_create_sync_meta(account_scope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta
+             SET server_user_id = ?2,
+                 last_seq = MAX(last_seq, ?3),
+                 last_synced_at_ms = ?4,
+                 vault_version = ?5
+             WHERE account_scope = ?1",
+            params![
+                account_scope,
+                server_user_id,
+                last_seq,
+                last_synced_at_ms,
+                vault_version
+            ],
+        )
+        .map_err(|e| format!("failed to update bootstrap sync_meta for '{account_scope}': {e}"))?;
         Ok(())
     }
 
@@ -3264,5 +3343,52 @@ mod tests {
         assert_eq!(deleted_at, Some(6000));
         assert_eq!(seq, 60);
         assert_eq!(content, "should stay deleted");
+    }
+
+    #[test]
+    fn test_targeted_sync_meta_updates_and_kv_lww_guard() {
+        let dir = TempDirGuard::new("orca-db-targeted-meta");
+        let db = Database::open_at(&dir.path.join("test.db")).expect("open db");
+        let scope = "acct:meta";
+
+        let _ = db.get_or_create_sync_meta(scope).unwrap();
+        db.set_sync_base_url_meta(scope, Some("https://sync.example.com"))
+            .unwrap();
+        db.set_sync_bootstrap_meta(scope, "user-xyz", 10, 1_000, 2)
+            .unwrap();
+        db.set_sync_cursor_meta(scope, 15, 2_000).unwrap();
+        // Lagging cursor update must never roll last_seq backwards.
+        db.set_sync_cursor_meta(scope, 8, 2_500).unwrap();
+        db.set_sync_vault_version_meta(scope, 4).unwrap();
+
+        let meta = db.get_or_create_sync_meta(scope).unwrap();
+        assert_eq!(meta.sync_base_url.as_deref(), Some("https://sync.example.com"));
+        assert_eq!(meta.server_user_id.as_deref(), Some("user-xyz"));
+        assert_eq!(meta.last_seq, 15);
+        assert_eq!(meta.last_synced_at_ms, Some(2_500));
+        assert_eq!(meta.vault_version, 4);
+
+        // Older updated_at_ms must NOT overwrite newer local sync_kv_state entry.
+        db.upsert_sync_kv(&StoredSyncKv {
+            account_scope: scope.into(),
+            key: "orca_theme".into(),
+            value_json: r#""midnight""#.into(),
+            updated_at_ms: 2_000,
+            server_version: 1,
+            server_seq: 5,
+        })
+        .unwrap();
+        db.upsert_sync_kv(&StoredSyncKv {
+            account_scope: scope.into(),
+            key: "orca_theme".into(),
+            value_json: r#""stale""#.into(),
+            updated_at_ms: 1_000,
+            server_version: 2,
+            server_seq: 9,
+        })
+        .unwrap();
+        let kept = db.get_sync_kv(scope, "orca_theme").unwrap().unwrap();
+        assert_eq!(kept.value_json, r#""midnight""#);
+        assert_eq!(kept.updated_at_ms, 2_000);
     }
 }

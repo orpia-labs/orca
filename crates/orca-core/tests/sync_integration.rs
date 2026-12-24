@@ -926,7 +926,7 @@ async fn test_first_sync_cloud_wins_and_ws_ignores_own_echo() {
         .sync
         .record_local_setting_change(&acct_a, "orca_watchlist_groups_v1", cloud_wl)
         .expect("record cloud watchlist");
-    // Update a second time to also exercise pointer-only superseded changelog entries (data: None).
+    // Update a second time so the latest LWW watchlist value wins on Device B bootstrap.
     let cloud_wl_v2 = r#"[{"name":"Cloud Custom V2","symbols":["EURUSD","XAUUSD","SPX500"]}]"#;
     dev_a
         .sync
@@ -1056,6 +1056,183 @@ async fn test_first_sync_cloud_wins_and_ws_ignores_own_echo() {
     .expect("CoreServices::new succeeds when signed out");
     assert_eq!(services.sync().status().state, SyncConnectionState::Disabled);
     services.shutdown();
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_resign_in_projects_existing_account_settings_without_new_changes() {
+    let server_dir = TempDirGuard::new("orca-sync-srv-resign");
+    let server = start_sync_server(server_dir.path()).await;
+    let handle = tokio::runtime::Handle::current();
+    let acct_a = account_scope_for_email(Some("alice@orca.dev"));
+    let dev = TestDevice::new("dev-resign", handle);
+
+    let local_wl = r#"[{"name":"Local","symbols":["BTCUSDT"]}]"#;
+    let acct_wl = r#"[{"name":"Alice Synced","symbols":["XAUUSD"]}]"#;
+    dev.db
+        .upsert_sync_kv(&StoredSyncKv {
+            account_scope: "local".into(),
+            key: "orca_watchlist_groups_v1".into(),
+            value_json: local_wl.into(),
+            updated_at_ms: 10,
+            server_version: 0,
+            server_seq: 0,
+        })
+        .unwrap();
+    dev.db.apply_account_settings_projection("local").unwrap();
+
+    // First sign-in syncs Account A's watchlist.
+    dev.sync
+        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    wait_until(Duration::from_secs(5), "initial bootstrap", || {
+        dev.sync.status().last_synced_at_ms.is_some()
+    })
+    .await;
+    dev.sync
+        .record_local_setting_change(&acct_a, "orca_watchlist_groups_v1", acct_wl)
+        .unwrap();
+    wait_until(Duration::from_secs(5), "outbox drained", || {
+        dev.db.count_pending_outbox(&acct_a).unwrap_or(1) == 0
+    })
+    .await;
+
+    // Sign out restores "local".
+    dev.sync.stop_and_sign_out(&acct_a);
+    assert_eq!(
+        dev.db
+            .get_setting("orca_watchlist_groups_v1")
+            .unwrap()
+            .as_deref(),
+        Some(local_wl)
+    );
+
+    // Shut down server so delta pull gets zero new changes, then re-sign in to Account A.
+    // chart_settings must immediately project Account A's stored settings even while offline.
+    server.shutdown().await;
+    dev.sync
+        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some("http://127.0.0.1:9".into()));
+    assert_eq!(
+        dev.db
+            .get_setting("orca_watchlist_groups_v1")
+            .unwrap()
+            .as_deref(),
+        Some(acct_wl)
+    );
+}
+
+#[tokio::test]
+async fn test_oversized_vault_entry_rejected_before_put_vault() {
+    let server_dir = TempDirGuard::new("orca-sync-srv-oversize");
+    let server = start_sync_server(server_dir.path()).await;
+    let handle = tokio::runtime::Handle::current();
+    let acct_a = account_scope_for_email(Some("alice@orca.dev"));
+    let dev = TestDevice::new("dev-oversize", handle);
+
+    dev.sync
+        .start_for_account(acct_a, "tok-user-a".into(), Some(server.base_url.clone()));
+    wait_until(Duration::from_secs(5), "bootstrap complete", || {
+        dev.sync.status().last_synced_at_ms.is_some()
+    })
+    .await;
+
+    let passphrase = "oversize-check-passphrase-123".to_string();
+    dev.sync
+        .setup_vault(passphrase.clone(), false)
+        .await
+        .expect("setup vault");
+
+    let huge_secret = format!("sk-{}", "x".repeat(1300));
+    let err = dev
+        .sync
+        .upsert_vault_entry(
+            make_entry("huge-1", "Too Large", "gpt-4.1", &huge_secret, now_ms()),
+            true,
+        )
+        .await
+        .expect_err("oversized entry must fail locally before put_vault");
+    assert!(err.to_ascii_lowercase().contains("too long"));
+    assert!(!err.contains(&huge_secret));
+
+    // Remote vault must remain untouched at v1 with zero entries.
+    let remote = server
+        .state
+        .store
+        .get_vault("user-a")
+        .await
+        .unwrap()
+        .expect("vault still at v1");
+    assert_eq!(remote.vault_version, 1);
+    let (_dek, payload) = unlock_with_passphrase("user-a", &remote, &passphrase).unwrap();
+    assert!(payload.entries.is_empty());
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_delta_pull_tolerates_pointer_only_vault_data_none() {
+    let server_dir = TempDirGuard::new("orca-sync-srv-datanone");
+    let server = start_sync_server(server_dir.path()).await;
+    let handle = tokio::runtime::Handle::current();
+    let acct_a = account_scope_for_email(Some("alice@orca.dev"));
+    let dev_a = TestDevice::new("dev-a-datanone", handle.clone());
+    let dev_b = TestDevice::new("dev-b-datanone", handle);
+
+    dev_a
+        .sync
+        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_b
+        .sync
+        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    wait_until(Duration::from_secs(5), "both devices bootstrapped", || {
+        dev_a.sync.status().last_synced_at_ms.is_some()
+            && dev_b.sync.status().last_synced_at_ms.is_some()
+    })
+    .await;
+
+    // Create and then delete the vault so the changelog contains a Vault Upsert with data: None.
+    dev_a
+        .sync
+        .setup_vault("pointer-only-passphrase-123".into(), false)
+        .await
+        .expect("setup vault");
+    dev_a
+        .sync
+        .reset_remote_vault()
+        .await
+        .expect("reset remote vault");
+
+    let changes = server
+        .state
+        .store
+        .get_changes("user-a", 0, 100)
+        .await
+        .expect("read server changelog");
+    assert!(
+        changes.changes.iter().any(|c| {
+            c.entity_type == orca_sync_protocol::dto::SyncEntityType::Vault
+                && c.op == orca_sync_protocol::dto::SyncOp::Upsert
+                && c.data.is_none()
+        }),
+        "expected superseded vault upsert with data: None in changelog"
+    );
+
+    let expected_seq = changes.latest_seq as i64;
+    dev_b.sync.sync_now();
+    wait_until(
+        Duration::from_secs(5),
+        "Device B advances past pointer-only data: None entry cleanly",
+        || {
+            dev_b
+                .db
+                .get_or_create_sync_meta(&acct_a)
+                .map(|m| m.last_seq >= expected_seq)
+                .unwrap_or(false)
+        },
+    )
+    .await;
+    assert_eq!(dev_b.sync.status().last_error, None);
+    assert_eq!(dev_b.sync.vault_state(), VaultState::NotInitialized);
 
     server.shutdown().await;
 }

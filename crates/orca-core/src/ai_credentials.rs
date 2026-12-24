@@ -83,7 +83,7 @@ fn decode_vault_dek(encoded: &str) -> Result<[u8; 32], String> {
     Ok(dek)
 }
 
-fn validate_vault_active_entry(entry_json: &str) -> Result<(), String> {
+pub(crate) fn validate_vault_active_entry(entry_json: &str) -> Result<(), String> {
     if entry_json.encode_utf16().count() > MAX_KEYRING_UTF16_LEN {
         return Err("Vault entry is too long for desktop storage".into());
     }
