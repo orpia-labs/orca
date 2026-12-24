@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
-use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader, Limits};
+use image::{
+    metadata::Orientation, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder,
+    ImageFormat, ImageReader, Limits,
+};
 use orca_sync_protocol::{MAX_MEDIA_BYTES, MAX_MEDIA_DIMENSION, NORMALIZED_MAX_EDGE};
 use sha2::{Digest, Sha256};
 
@@ -172,9 +175,15 @@ pub fn normalize_image_bytes(raw: &[u8]) -> Result<NormalizedImage, String> {
     limits.max_alloc = Some(512 * 1024 * 1024);
     decode_reader.limits(limits);
 
-    let decoded = decode_reader
-        .decode()
+    let mut decoder = decode_reader
+        .into_decoder()
+        .map_err(|e| format!("Failed to initialize image decoder: {e}"))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder)
         .map_err(|e| format!("Failed to decode image: {e}"))?;
+    if orientation != Orientation::NoTransforms {
+        decoded.apply_orientation(orientation);
+    }
 
     let resized = if decoded.width() > NORMALIZED_MAX_EDGE || decoded.height() > NORMALIZED_MAX_EDGE
     {
@@ -394,7 +403,8 @@ mod tests {
         assert_eq!(norm.height, 960);
         assert!(norm.bytes.len() <= MAX_MEDIA_BYTES);
         assert_eq!(norm.sha256, sha256_hex(&norm.bytes));
-        assert!(norm.mime_type == "image/webp" || norm.mime_type == "image/png");
+        assert_eq!(norm.mime_type, "image/webp");
+        assert_eq!(norm.ext, "webp");
         for forbidden in [b"tEXt", b"eXIf", b"iTXt", b"zTXt", b"EXIF", b"XMP "] {
             assert!(
                 !norm.bytes.windows(forbidden.len()).any(|w| w == forbidden),
@@ -430,6 +440,158 @@ mod tests {
             gif_err.to_ascii_lowercase().contains("animated"),
             "unexpected error for animated gif: {gif_err}"
         );
+    }
+
+    fn inject_jpeg_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        assert!(jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"Exif\0\0");
+        // TIFF header (little-endian), IFD0 at offset 8
+        payload.extend_from_slice(b"II\x2A\x00\x08\x00\x00\x00");
+        // IFD0: 1 entry (Orientation tag 0x0112, SHORT, count 1)
+        payload.extend_from_slice(&1u16.to_le_bytes());
+        payload.extend_from_slice(&0x0112u16.to_le_bytes());
+        payload.extend_from_slice(&3u16.to_le_bytes());
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&orientation.to_le_bytes());
+        payload.extend_from_slice(&0u16.to_le_bytes());
+        // Next IFD offset = 0
+        payload.extend_from_slice(&0u32.to_le_bytes());
+
+        let seg_len = (payload.len() + 2) as u16;
+        let mut out = Vec::with_capacity(jpeg.len() + 4 + payload.len());
+        out.extend_from_slice(&jpeg[..2]);
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&seg_len.to_be_bytes());
+        out.extend_from_slice(&payload);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    fn wrap_webp_with_metadata_chunks(raw_webp: &[u8], width: u32, height: u32) -> Vec<u8> {
+        assert!(raw_webp.len() > 12 && &raw_webp[..4] == b"RIFF" && &raw_webp[8..12] == b"WEBP");
+        let mut body = b"WEBP".to_vec();
+
+        // VP8X header with EXIF (0x08) and XMP (0x04) metadata flags set
+        let mut vp8x = [0u8; 10];
+        vp8x[0] = 0x08 | 0x04;
+        let wm1 = width - 1;
+        let hm1 = height - 1;
+        vp8x[4..7].copy_from_slice(&wm1.to_le_bytes()[..3]);
+        vp8x[7..10].copy_from_slice(&hm1.to_le_bytes()[..3]);
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&(vp8x.len() as u32).to_le_bytes());
+        body.extend_from_slice(&vp8x);
+
+        // Original image chunks (VP8L)
+        body.extend_from_slice(&raw_webp[12..]);
+
+        for (fourcc, data) in [
+            (b"EXIF", b"secret-webp-exif".as_slice()),
+            (b"XMP ", b"<xmp>secret-webp-xmp</xmp>".as_slice()),
+        ] {
+            body.extend_from_slice(fourcc);
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn test_normalize_applies_jpeg_exif_orientation_and_strips_app1() {
+        // Left half red, right half blue; EXIF Orientation 6 (90° CW) moves red to top, blue to bottom.
+        let img = ImageBuffer::from_fn(120, 80, |x, _y| {
+            if x < 60 {
+                image::Rgb([255u8, 0, 0])
+            } else {
+                image::Rgb([0u8, 0, 255])
+            }
+        });
+        let mut raw_jpeg = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw_jpeg), ImageFormat::Jpeg)
+            .expect("encode source jpeg");
+        let oriented_jpeg = inject_jpeg_exif_orientation(&raw_jpeg, 6);
+
+        let norm = normalize_image_bytes(&oriented_jpeg).expect("normalize oriented jpeg");
+        assert_eq!(norm.mime_type, "image/webp");
+        assert_eq!(norm.width, 80);
+        assert_eq!(norm.height, 120);
+        assert_eq!(norm.sha256, sha256_hex(&norm.bytes));
+        for forbidden in [b"Exif\0\0".as_slice(), b"EXIF".as_slice(), b"XMP ".as_slice()] {
+            assert!(
+                !norm.bytes.windows(forbidden.len()).any(|w| w == forbidden),
+                "unexpected metadata signature found in normalized jpeg output"
+            );
+        }
+
+        let decoded = image::load_from_memory(&norm.bytes)
+            .expect("normalized webp decodes")
+            .to_rgb8();
+        assert_eq!((decoded.width(), decoded.height()), (80, 120));
+        let top = decoded.get_pixel(40, 10);
+        let bottom = decoded.get_pixel(40, 110);
+        assert!(top[0] > 200 && top[2] < 60, "expected red at top, got {top:?}");
+        assert!(
+            bottom[2] > 200 && bottom[0] < 60,
+            "expected blue at bottom, got {bottom:?}"
+        );
+    }
+
+    #[test]
+    fn test_normalize_static_single_frame_gif_succeeds() {
+        let img = ImageBuffer::from_fn(4, 3, |x, y| Rgba([x as u8 * 60, y as u8 * 80, 120, 255]));
+        let mut raw_gif = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw_gif), ImageFormat::Gif)
+            .expect("encode static gif");
+
+        let norm = normalize_image_bytes(&raw_gif).expect("static single-frame gif normalizes");
+        assert_eq!(norm.mime_type, "image/webp");
+        assert_eq!(norm.ext, "webp");
+        assert_eq!(norm.width, 4);
+        assert_eq!(norm.height, 3);
+        assert!(norm.bytes.len() <= MAX_MEDIA_BYTES);
+        assert_eq!(norm.sha256, sha256_hex(&norm.bytes));
+    }
+
+    #[test]
+    fn test_normalize_strips_webp_exif_and_vp8x_metadata_flags() {
+        let img = ImageBuffer::from_fn(16, 12, |x, y| {
+            Rgba([(x * 16) as u8, (y * 20) as u8, 90, 255])
+        });
+        let raw_pixels = img.into_raw();
+        let mut base_webp = Vec::new();
+        WebPEncoder::new_lossless(&mut base_webp)
+            .encode(&raw_pixels, 16, 12, ExtendedColorType::Rgba8)
+            .expect("encode base webp");
+        let dirty_webp = wrap_webp_with_metadata_chunks(&base_webp, 16, 12);
+
+        let norm = normalize_image_bytes(&dirty_webp).expect("normalize dirty webp");
+        assert_eq!(norm.mime_type, "image/webp");
+        assert_eq!(norm.width, 16);
+        assert_eq!(norm.height, 12);
+        assert_eq!(norm.sha256, sha256_hex(&norm.bytes));
+        for forbidden in [
+            b"EXIF".as_slice(),
+            b"XMP ".as_slice(),
+            b"secret-webp-exif".as_slice(),
+            b"secret-webp-xmp".as_slice(),
+        ] {
+            assert!(
+                !norm.bytes.windows(forbidden.len()).any(|w| w == forbidden),
+                "unexpected WebP metadata bytes found in normalized output"
+            );
+        }
+        if norm.bytes.len() >= 21 && &norm.bytes[12..16] == b"VP8X" {
+            let flags = norm.bytes[20];
+            assert_eq!(flags & (0x08 | 0x04), 0, "VP8X metadata bits must be cleared");
+        }
     }
 
     #[test]
