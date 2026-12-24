@@ -13,6 +13,7 @@ pub const SETTINGS_ALLOWLIST: [&str; 7] = [
 ];
 
 const AI_CONFIG_KEY: &str = "orca_ai_agent_config_v1";
+const ALLOWED_AI_CONFIG_KEYS: [&str; 2] = ["temperature", "customSystemPrompt"];
 
 const FORBIDDEN_SECRET_PATTERNS: [&str; 7] = [
     "apikey",
@@ -51,10 +52,16 @@ pub fn validate_setting_payload(key: &str, value_json: &str) -> Result<(), Strin
     scan_forbidden_keys(&value, FORBIDDEN_SECRET_PATTERNS.as_slice(), "secret")?;
 
     if key == AI_CONFIG_KEY {
-        if !value.is_object() {
+        let Some(obj) = value.as_object() else {
             return Err("orca_ai_agent_config_v1 payload must be a JSON object".to_string());
-        }
+        };
         scan_forbidden_keys(&value, FORBIDDEN_AI_CONFIG_KEYS.as_slice(), "provider")?;
+        if obj
+            .keys()
+            .any(|k| !ALLOWED_AI_CONFIG_KEYS.contains(&k.as_str()))
+        {
+            return Err("orca_ai_agent_config_v1 payload contains unsupported field".to_string());
+        }
     }
 
     Ok(())

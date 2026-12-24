@@ -3,6 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroize;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +28,12 @@ impl fmt::Debug for VaultEntry {
             .field("protocol", &self.protocol)
             .field("updated_at_ms", &self.updated_at_ms)
             .finish()
+    }
+}
+
+impl Drop for VaultEntry {
+    fn drop(&mut self) {
+        self.api_key.zeroize();
     }
 }
 

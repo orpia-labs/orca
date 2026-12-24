@@ -710,13 +710,15 @@ fn test_settings_guard_rejects_secrets_and_strips_insecure_http_origin() {
     assert!(huge.len() > MAX_SETTINGS_BYTES);
     assert!(validate_setting_payload("orca_theme", &huge).is_err());
 
-    // orca_ai_agent_config_v1 rejects provider/security fields.
+    // orca_ai_agent_config_v1 rejects provider/security fields and arbitrary extra keys.
     for forbidden in [
         r#"{"baseUrl":"https://api.openai.com/v1"}"#,
         r#"{"model":"gpt-4.1"}"#,
         r#"{"protocol":"chat"}"#,
         r#"{"apiKey":"sk-123"}"#,
         r#"{"insecureHttpOrigin":"http://10.0.0.2:8080"}"#,
+        r#"{"temperature":0.2,"endpoint":"https://evil.example"}"#,
+        r#"{"customHeaders":{"x":"y"}}"#,
     ] {
         assert!(
             validate_setting_payload("orca_ai_agent_config_v1", forbidden).is_err(),
