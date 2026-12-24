@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -13,15 +14,23 @@ use orca_sync_protocol::dto::{
 };
 use orca_sync_protocol::{MAX_MEDIA_BYTES, MAX_SETTINGS_BYTES, PROTOCOL_VERSION};
 use orca_sync_server::auth::VerifiedUser;
+use orca_sync_server::broker::memory::MemorySyncBroker;
+use orca_sync_server::broker::SyncBroker;
 use orca_sync_server::config::{
     AuthMode, ServerConfig, DEFAULT_MAX_CHANGELOG_ROWS, DEFAULT_RATE_LIMIT_GENERAL_PER_MIN,
     DEFAULT_RATE_LIMIT_MEDIA_PER_MIN, DEFAULT_RATE_LIMIT_VAULT_PER_MIN,
 };
-use orca_sync_server::spawn_test_server;
+use orca_sync_server::media::local::LocalMediaStore;
+use orca_sync_server::media::{BoxFuture, MediaStore, MediaStoreError, MediaUrlOp, SignedUrl};
+use orca_sync_server::routes::ws::WsConfig;
+use orca_sync_server::{
+    build_app_state, spawn_test_server, spawn_test_server_with_state, AppState,
+};
 use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::{oneshot, Notify};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -767,7 +776,15 @@ async fn test_media_commit_rejects_exif_spoofed_magic_oversize_and_idor() {
     assert_eq!(dl_resp.bytes().await.unwrap().as_ref(), valid_png.as_slice());
 
     // Tampered HMAC signature on download URL -> 403.
-    let tampered_dl = format!("{}0", &meta.download_url[..meta.download_url.len() - 1]);
+    let flipped = if meta.download_url.ends_with('0') {
+        '1'
+    } else {
+        '0'
+    };
+    let tampered_dl = format!(
+        "{}{flipped}",
+        &meta.download_url[..meta.download_url.len() - 1]
+    );
     let tampered_resp = client
         .get(abs_url(&base, &tampered_dl))
         .send()
@@ -1083,6 +1100,436 @@ async fn test_rate_limiter_returns_429_with_retry_after() {
         .await
         .unwrap();
     assert_eq!(user2_resp.status(), StatusCode::OK);
+
+    server.shutdown().await;
+}
+
+struct GateMediaStore {
+    inner: LocalMediaStore,
+    entered_read: Arc<Notify>,
+    release_read: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl MediaStore for GateMediaStore {
+    fn store_name(&self) -> &'static str {
+        self.inner.store_name()
+    }
+
+    fn build_object_key(
+        &self,
+        visibility: MediaVisibility,
+        owner_user_id: &str,
+        media_id: &str,
+        mime_type: &str,
+    ) -> Result<String, MediaStoreError> {
+        self.inner
+            .build_object_key(visibility, owner_user_id, media_id, mime_type)
+    }
+
+    fn sign_upload_url(
+        &self,
+        media_id: &str,
+        ttl_secs: u64,
+        now_secs: i64,
+    ) -> Result<SignedUrl, MediaStoreError> {
+        self.inner.sign_upload_url(media_id, ttl_secs, now_secs)
+    }
+
+    fn sign_download_url(
+        &self,
+        media_id: &str,
+        ttl_secs: u64,
+        now_secs: i64,
+    ) -> Result<SignedUrl, MediaStoreError> {
+        self.inner.sign_download_url(media_id, ttl_secs, now_secs)
+    }
+
+    fn verify_signed_url(
+        &self,
+        op: MediaUrlOp,
+        media_id: &str,
+        exp: i64,
+        sig: &str,
+        now_secs: i64,
+    ) -> Result<(), MediaStoreError> {
+        self.inner
+            .verify_signed_url(op, media_id, exp, sig, now_secs)
+    }
+
+    fn write_object<'a>(
+        &'a self,
+        object_key: &'a str,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), MediaStoreError>> {
+        self.inner.write_object(object_key, bytes)
+    }
+
+    fn read_object<'a>(
+        &'a self,
+        object_key: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<u8>, MediaStoreError>> {
+        let gate = self.release_read.lock().unwrap().take();
+        let entered = Arc::clone(&self.entered_read);
+        let fut = self.inner.read_object(object_key);
+        Box::pin(async move {
+            let bytes = fut.await?;
+            if let Some(rx) = gate {
+                entered.notify_waiters();
+                let _ = rx.await;
+            }
+            Ok(bytes)
+        })
+    }
+
+    fn delete_object<'a>(
+        &'a self,
+        object_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), MediaStoreError>> {
+        self.inner.delete_object(object_key)
+    }
+}
+
+#[tokio::test]
+async fn test_media_upload_commit_are_serialized_per_id() {
+    let temp = TempDirGuard::new("orca-e2e-media-lock");
+    let cfg = test_config(temp.path());
+    let base_state = build_app_state(cfg.clone()).expect("build base state");
+    let entered_read = Arc::new(Notify::new());
+    let (release_tx, release_rx) = oneshot::channel();
+    let gated_media: Arc<dyn MediaStore> = Arc::new(GateMediaStore {
+        inner: LocalMediaStore::new(&cfg.media_dir, cfg.media_signing_secret.as_bytes().to_vec())
+            .expect("create local media store"),
+        entered_read: Arc::clone(&entered_read),
+        release_read: Mutex::new(Some(release_rx)),
+    });
+    let state = Arc::new(AppState {
+        config: base_state.config.clone(),
+        auth: Arc::clone(&base_state.auth),
+        store: Arc::clone(&base_state.store),
+        media: gated_media,
+        media_locks: Arc::clone(&base_state.media_locks),
+        broker: Arc::clone(&base_state.broker),
+        rate_limiter: Arc::clone(&base_state.rate_limiter),
+        ws_config: base_state.ws_config,
+    });
+    let server = spawn_test_server_with_state(Arc::clone(&state))
+        .await
+        .expect("spawn gated test server");
+    let base = server.base_url.clone();
+    let client = Client::new();
+
+    let clean_png = build_png(2, 2, None);
+    let clean_sha = sha256_hex(&clean_png);
+    let dirty_png = build_png(2, 2, Some((b"tEXt", b"Comment\0poisoned")));
+    let media_id = Uuid::new_v4().to_string();
+
+    let presign: PresignUploadResponse = client
+        .post(format!("{base}/api/v1/media/presign-upload"))
+        .bearer_auth("tok-user-1")
+        .json(&PresignUploadRequest {
+            media_id: media_id.clone(),
+            mime_type: "image/png".to_string(),
+            size_bytes: clean_png.len() as u64,
+            sha256: clean_sha.clone(),
+            width: Some(2),
+            height: Some(2),
+            visibility: MediaVisibility::Private,
+            chart_meta: None,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let upload_url = abs_url(&base, &presign.upload_url);
+
+    let put_clean = client
+        .put(&upload_url)
+        .header(CONTENT_TYPE, "image/png")
+        .body(clean_png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_clean.status(), StatusCode::OK);
+
+    let commit_client = client.clone();
+    let commit_url = format!("{base}/api/v1/media/{media_id}/commit");
+    let commit_task = tokio::spawn(async move {
+        commit_client
+            .post(commit_url)
+            .bearer_auth("tok-user-1")
+            .send()
+            .await
+            .unwrap()
+    });
+
+    // Wait until commit_media has read the object and is paused before commit_media_ready.
+    tokio::time::timeout(Duration::from_secs(5), entered_read.notified())
+        .await
+        .expect("commit_media should reach gated read_object");
+
+    let overwrite_client = client.clone();
+    let overwrite_url = upload_url.clone();
+    let mut overwrite_task = tokio::spawn(async move {
+        overwrite_client
+            .put(overwrite_url)
+            .header(CONTENT_TYPE, "image/png")
+            .body(dirty_png)
+            .send()
+            .await
+            .unwrap()
+    });
+
+    // Concurrent PUT must remain blocked while commit_media holds the per-media_id lock.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut overwrite_task)
+            .await
+            .is_err(),
+        "concurrent PUT must wait for in-flight commit_media lock"
+    );
+
+    release_tx.send(()).expect("release gated commit_media");
+
+    let commit_resp = commit_task.await.unwrap();
+    assert_eq!(commit_resp.status(), StatusCode::OK);
+    let committed: CommitMediaResponse = commit_resp.json().await.unwrap();
+    assert_eq!(committed.status, MediaStatus::Ready);
+    assert_eq!(committed.sha256, clean_sha);
+
+    let overwrite_resp = overwrite_task.await.unwrap();
+    assert_eq!(overwrite_resp.status(), StatusCode::CONFLICT);
+    let overwrite_err: Value = overwrite_resp.json().await.unwrap();
+    assert_eq!(overwrite_err["error"], "media_immutable");
+
+    // Stored bytes must still match the validated clean PNG exactly.
+    let meta: MediaMetadataResponse = client
+        .get(format!("{base}/api/v1/media/{media_id}"))
+        .bearer_auth("tok-user-1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let downloaded = client
+        .get(abs_url(&base, &meta.download_url))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(sha256_hex(&downloaded), clean_sha);
+    assert_eq!(downloaded.as_ref(), clean_png.as_slice());
+    assert_eq!(
+        state.media_locks.active_count(),
+        0,
+        "idle per-media_id lock entries must be cleaned up"
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_ws_closes_on_lagged_subscriber() {
+    let temp = TempDirGuard::new("orca-e2e-ws-lag");
+    let cfg = test_config(temp.path());
+    let base_state = build_app_state(cfg).expect("build base state");
+    let broker = Arc::new(MemorySyncBroker::with_capacity(2));
+    let state = Arc::new(AppState {
+        config: base_state.config.clone(),
+        auth: Arc::clone(&base_state.auth),
+        store: Arc::clone(&base_state.store),
+        media: Arc::clone(&base_state.media),
+        media_locks: Arc::clone(&base_state.media_locks),
+        broker: broker.clone(),
+        rate_limiter: Arc::clone(&base_state.rate_limiter),
+        ws_config: base_state.ws_config,
+    });
+    let server = spawn_test_server_with_state(state)
+        .await
+        .expect("spawn test server");
+
+    let (mut ws, _) = connect_async(format!("{}?ticket=tok-user-1", server.ws_url()))
+        .await
+        .expect("WS connects");
+
+    // Wait until handle_ws has subscribed before overflowing the capacity-2 channel.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while broker.active_user_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("WS handler must subscribe to broker");
+
+    // Overflow the capacity-2 broadcast channel before the WS reader catches up.
+    for seq in 1..=10 {
+        broker.publish(
+            "user-1",
+            SyncWsEvent::SyncChanged {
+                seq,
+                entity_type: SyncEntityType::Setting,
+                entity_id: "orca_theme".to_string(),
+                origin_device_id: "device-a".to_string(),
+                created_at_ms: 1000 + seq as i64,
+            },
+        );
+    }
+
+    let close_frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(WsMessage::Close(frame))) => return frame,
+                Some(Ok(WsMessage::Text(_)))
+                | Some(Ok(WsMessage::Ping(_)))
+                | Some(Ok(WsMessage::Pong(_))) => continue,
+                other => panic!("expected Close frame on lag, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for lagged WS close");
+
+    let frame = close_frame.expect("close frame must include code and reason");
+    assert_eq!(u16::from(frame.code), 1013);
+    assert_eq!(frame.reason.as_str(), "lagged_resync");
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_ws_closes_unresponsive_peer_and_keeps_pong_peer_alive() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let temp = TempDirGuard::new("orca-e2e-ws-pong");
+    let cfg = test_config(temp.path());
+    let base_state = build_app_state(cfg).expect("build base state");
+    let broker = Arc::new(MemorySyncBroker::new());
+    let state = Arc::new(AppState {
+        config: base_state.config.clone(),
+        auth: Arc::clone(&base_state.auth),
+        store: Arc::clone(&base_state.store),
+        media: Arc::clone(&base_state.media),
+        media_locks: Arc::clone(&base_state.media_locks),
+        broker: broker.clone(),
+        rate_limiter: Arc::clone(&base_state.rate_limiter),
+        ws_config: WsConfig {
+            ping_interval: Duration::from_millis(50),
+            pong_timeout: Duration::from_millis(120),
+        },
+    });
+    let server = spawn_test_server_with_state(Arc::clone(&state))
+        .await
+        .expect("spawn test server");
+
+    // Unresponsive peer using raw TCP WS upgrade so no automatic Pong is ever written.
+    let mut dead_tcp = TcpStream::connect(server.addr)
+        .await
+        .expect("dead TCP connects");
+    let upgrade_req = format!(
+        "GET /api/v1/sync/ws?ticket=tok-user-1 HTTP/1.1\r\n\
+         Host: {}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n",
+        server.addr
+    );
+    dead_tcp.write_all(upgrade_req.as_bytes()).await.unwrap();
+    let mut hdr_buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !hdr_buf.ends_with(b"\r\n\r\n") {
+        let n = dead_tcp.read(&mut byte).await.unwrap();
+        assert!(n > 0, "unexpected EOF during WS handshake");
+        hdr_buf.push(byte[0]);
+    }
+    let hdr_text = String::from_utf8_lossy(&hdr_buf);
+    assert!(
+        hdr_text.starts_with("HTTP/1.1 101"),
+        "expected 101 Switching Protocols, got {hdr_text}"
+    );
+
+    // Responsive peer: actively poll so tungstenite answers every server Ping with Pong.
+    let (mut live_ws, _) = connect_async(format!("{}?ticket=tok-user-2", server.ws_url()))
+        .await
+        .expect("live WS connects");
+
+    let mut saw_ping = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(320);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, live_ws.next()).await {
+            Ok(Some(Ok(WsMessage::Ping(_)))) => saw_ping = true,
+            Ok(Some(Ok(_))) => {}
+            Ok(None) | Ok(Some(Err(_))) => panic!("responsive peer must stay connected"),
+            Err(_) => break,
+        }
+    }
+    assert!(saw_ping, "server must send heartbeat Ping frames");
+
+    // Responsive peer still receives live events well past ping_interval + pong_timeout.
+    state.broker.publish(
+        "user-2",
+        SyncWsEvent::SyncChanged {
+            seq: 42,
+            entity_type: SyncEntityType::Vault,
+            entity_id: "vault".to_string(),
+            origin_device_id: "device-b".to_string(),
+            created_at_ms: 9999,
+        },
+    );
+    let ev = recv_ws_event(&mut live_ws).await;
+    assert!(matches!(ev, SyncWsEvent::SyncChanged { seq: 42, .. }));
+
+    // Parse raw WS frames sent to the unresponsive peer: expect Ping(s) then Close(1001, "pong_timeout").
+    let mut dead_saw_ping = false;
+    let mut close_parsed: Option<(u16, String)> = None;
+    let read_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < read_deadline {
+        let mut frame_hdr = [0u8; 2];
+        let remaining = read_deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, dead_tcp.read_exact(&mut frame_hdr)).await {
+            Ok(Ok(_)) => {
+                let opcode = frame_hdr[0] & 0x0F;
+                let len = (frame_hdr[1] & 0x7F) as usize;
+                let mut payload = vec![0u8; len];
+                if len > 0 {
+                    dead_tcp.read_exact(&mut payload).await.unwrap();
+                }
+                match opcode {
+                    0x09 => dead_saw_ping = true,
+                    0x08 => {
+                        assert!(payload.len() >= 2, "close frame payload too short");
+                        let code = u16::from_be_bytes([payload[0], payload[1]]);
+                        let reason = String::from_utf8_lossy(&payload[2..]).to_string();
+                        close_parsed = Some((code, reason));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Err(e)) => panic!("unexpected error reading dead WS frames: {e}"),
+            Err(_) => panic!("timed out waiting for unresponsive peer close frame"),
+        }
+    }
+    assert!(dead_saw_ping, "unresponsive peer must receive server Ping");
+    assert_eq!(
+        close_parsed,
+        Some((1001, "pong_timeout".to_string())),
+        "unresponsive peer must receive Close(1001, pong_timeout)"
+    );
+
+    // Dead user-1 subscription must be cleaned up while live user-2 stays subscribed.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while broker.active_user_count() != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("dead peer subscription must drop cleanly while live peer stays active");
 
     server.shutdown().await;
 }

@@ -26,6 +26,8 @@ use crate::config::{AuthMode, ServerConfig};
 use crate::media::local::LocalMediaStore;
 use crate::media::MediaStore;
 use crate::rate_limit::RateLimiter;
+use crate::routes::media::MediaLockMap;
+use crate::routes::ws::WsConfig;
 use crate::store::sqlite::SqliteSyncStore;
 use crate::store::SyncStore;
 
@@ -34,8 +36,10 @@ pub struct AppState {
     pub auth: Arc<dyn AuthVerifier>,
     pub store: Arc<dyn SyncStore>,
     pub media: Arc<dyn MediaStore>,
+    pub media_locks: Arc<MediaLockMap>,
     pub broker: Arc<dyn SyncBroker>,
     pub rate_limiter: Arc<RateLimiter>,
+    pub ws_config: WsConfig,
 }
 
 pub fn build_app_state(config: ServerConfig) -> Result<Arc<AppState>, String> {
@@ -84,8 +88,10 @@ pub fn build_app_state(config: ServerConfig) -> Result<Arc<AppState>, String> {
         auth,
         store,
         media,
+        media_locks: Arc::new(MediaLockMap::new()),
         broker,
         rate_limiter,
+        ws_config: WsConfig::default(),
     }))
 }
 

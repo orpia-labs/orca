@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -13,6 +13,7 @@ use orca_sync_protocol::dto::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::media::{
     inspect_and_validate_image, mime_to_ext, validate_sha256_hex, validate_uuid, MediaUrlOp,
@@ -24,6 +25,58 @@ use crate::routes::{
 };
 use crate::store::{CommitMediaInput, CreatePendingMediaInput};
 use crate::AppState;
+
+#[derive(Debug, Default)]
+pub struct MediaLockMap {
+    locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+}
+
+impl MediaLockMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn acquire(self: &Arc<Self>, media_id: &str) -> MediaLockGuard {
+        let mutex = {
+            let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(media_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        let weak = Arc::downgrade(&mutex);
+        let guard = mutex.lock_owned().await;
+        MediaLockGuard {
+            map: Arc::clone(self),
+            key: media_id.to_string(),
+            weak,
+            guard: Some(guard),
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.locks.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+pub struct MediaLockGuard {
+    map: Arc<MediaLockMap>,
+    key: String,
+    weak: Weak<AsyncMutex<()>>,
+    guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for MediaLockGuard {
+    fn drop(&mut self) {
+        // Release the async mutex guard before checking strong_count under the map lock.
+        drop(self.guard.take());
+        let mut map = self.map.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = map.get(&self.key) {
+            if Weak::as_ptr(&self.weak) == Arc::as_ptr(current) && Arc::strong_count(current) == 1 {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct SignedMediaQuery {
@@ -132,6 +185,7 @@ pub async fn upload_media(
     }
 
     let media_id = validate_uuid(&media_id_raw)?.hyphenated().to_string();
+    let _media_lock = state.media_locks.acquire(&media_id).await;
     let record = state
         .store
         .get_media(&media_id)
@@ -163,6 +217,7 @@ pub async fn commit_media(
     check_rate_limit(&state, RateLimitBucket::Media, &user.user_id)?;
 
     let media_id = validate_uuid(&media_id_raw)?.hyphenated().to_string();
+    let _media_lock = state.media_locks.acquire(&media_id).await;
     let record = state
         .store
         .get_media(&media_id)
@@ -224,6 +279,7 @@ pub async fn commit_media(
             now_ms: ts,
         })
         .await?;
+    drop(_media_lock);
     if res.applied {
         publish_change(
             &state,
