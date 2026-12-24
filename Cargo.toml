@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/orca-econ", "crates/orca-core", "crates/orca-app"]
+members = ["crates/orca-econ", "crates/orca-core", "crates/orca-app", "crates/orca-sync-protocol"]
 
 [workspace.package]
 version = "3.4.7"
@@ -31,6 +31,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 base64 = "0.22"
 aws-lc-rs = "1"
 semver = "1"
+hex = "0.4"
+subtle = "2.6"
+zeroize = "1.9"
 
 [profile.dev.package."*"]
 debug = false
