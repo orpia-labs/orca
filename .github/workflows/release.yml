@@ -303,13 +303,13 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: release-artifacts/notes
 
       - name: Download Windows release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-release
           path: release-artifacts/windows
