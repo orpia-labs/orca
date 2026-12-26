@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "orca-app"
-version = "3.4.8"
+version = "3.4.9"
 dependencies = [
  "chrono",
  "eframe",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "orca-core"
-version = "3.4.8"
+version = "3.4.9"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
