@@ -10,25 +10,25 @@
     Native Rust desktop trading and macro intelligence terminal built on <code>egui</code>, <code>eframe</code>, and <code>egui-charts</code>, connected to the ORCA / PIA Production Engine.
   </p>
   <p>
-    <a href="https://github.com/wignn/orca/releases/latest">
-      <img src="https://img.shields.io/github/v/release/wignn/orca?style=flat-square&color=111827&label=release" alt="Latest release" />
+    <a href="https://github.com/orpia-labs/orca/releases/latest">
+      <img src="https://img.shields.io/github/v/release/orpia-labs/orca?style=flat-square&color=111827&label=release" alt="Latest release" />
     </a>
-    <a href="https://github.com/wignn/orca/actions/workflows/ci.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/wignn/orca/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" />
+    <a href="https://github.com/orpia-labs/orca/actions/workflows/ci.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/orpia-labs/orca/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" />
     </a>
-    <a href="https://github.com/wignn/orca/actions/workflows/release.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/wignn/orca/release.yml?branch=main&style=flat-square&label=Release" alt="Release workflow status" />
+    <a href="https://github.com/orpia-labs/orca/actions/workflows/release.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/orpia-labs/orca/release.yml?branch=main&style=flat-square&label=Release" alt="Release workflow status" />
     </a>
-    <a href="https://github.com/wignn/orca/releases/latest">
+    <a href="https://github.com/orpia-labs/orca/releases/latest">
       <img src="https://img.shields.io/badge/Windows%20x64-NSIS%20%26%20Portable-111827?style=flat-square" alt="Windows x64 NSIS and Portable" />
     </a>
   </p>
   <p>
-    <a href="https://github.com/wignn/orca/releases/latest">Download Latest Release</a>
+    <a href="https://github.com/orpia-labs/orca/releases/latest">Download Latest Release</a>
     &nbsp;·&nbsp;
     <a href="CHANGELOG.md">Changelog</a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/wignn/orca/actions">Build History</a>
+    <a href="https://github.com/orpia-labs/orca/actions">Build History</a>
   </p>
 </div>
 
@@ -70,7 +70,7 @@ ORCA Enterprise compiles to a standalone native desktop binary (`orca-app`) with
 
 ## Download and Installation (Windows x64)
 
-Prebuilt binaries are published on the [GitHub Releases](https://github.com/wignn/orca/releases/latest) page:
+Prebuilt binaries are published on the [GitHub Releases](https://github.com/orpia-labs/orca/releases/latest) page:
 
 - **NSIS Installer** (`ORCA-Enterprise_<version>_x64-setup.exe`): user-mode install into `%LOCALAPPDATA%\ORCA Enterprise` with bundled `ffmpeg.exe`, `ffplay.exe`, and `yt-dlp.exe` sidecars, Start Menu and Desktop shortcuts, and Minisign-verified in-app update support.
 - **Portable Archive** (`ORCA-Enterprise_<version>_windows-x86_64-portable.zip`): self-contained directory that runs directly without installation.
