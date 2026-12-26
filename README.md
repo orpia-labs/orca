@@ -22,6 +22,9 @@
     <a href="https://github.com/orpia-labs/orca/releases/latest">
       <img src="https://img.shields.io/badge/Windows%20x64-NSIS%20%26%20Portable-111827?style=flat-square" alt="Windows x64 NSIS and Portable" />
     </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-proprietary-111827?style=flat-square" alt="License: Proprietary" />
+    </a>
   </p>
   <p>
     <a href="https://github.com/orpia-labs/orca/releases/latest">Download Latest Release</a>
