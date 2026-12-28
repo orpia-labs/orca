@@ -14,11 +14,15 @@ use egui_charts::model::{
     Bar, DataStatus, FeedService, Instrument, Level1Quote, OrderBook, OrderBookLevel, OrderSide,
     SymbolType, Tick, Timeframe, TimezoneId,
 };
-use orca_core::market_ipc::{candle_rows, MarketTick};
+#[cfg(test)]
+use orca_core::market_ipc::candle_rows;
+use orca_core::market_ipc::MarketTick;
 use orca_core::pia::{PiaService, RealtimeEvent};
 use serde_json::Value;
 
-use super::{json_value_timestamp, parse_candle_row, THREE_MIN_SECS, TWO_HOUR_SECS};
+#[cfg(test)]
+use super::{json_value_timestamp, parse_candle_row};
+use super::{THREE_MIN_SECS, TWO_HOUR_SECS};
 
 const MAX_PIA_CANDLE_LIMIT: usize = 1000;
 
@@ -230,6 +234,7 @@ pub fn timeframe_to_pia(tf: Timeframe) -> Option<String> {
 
 /// Parses PIA candle payload (`items`/`candles`/`data`/array) into sorted, deduplicated [`Bar`]s,
 /// ignoring rows with missing or non-finite values.
+#[cfg(test)]
 pub fn parse_pia_bars(payload: &Value) -> Vec<Bar> {
     let Some(rows) = candle_rows(payload) else {
         return Vec::new();
@@ -328,6 +333,7 @@ fn history_page_from_typed_candles(
     Ok(HistoryPage::new(bars, end_of_history))
 }
 
+#[cfg(test)]
 fn history_page_from_pia_payload(
     payload: &Value,
     request: &HistoryRequest,
@@ -520,12 +526,14 @@ fn resolve_instrument(symbol: &str) -> Result<Instrument, FeedError> {
     resolve_orca_instrument(symbol)
 }
 
+#[cfg(test)]
 fn json_f64_any(val: &Value) -> Option<f64> {
     val.as_f64()
         .or_else(|| val.as_str()?.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
+#[cfg(test)]
 fn parse_orderbook_side(raw: Option<&Vec<Value>>, descending: bool) -> Vec<OrderBookLevel> {
     const MAX_LEVELS: usize = 500;
     let Some(items) = raw else {

@@ -180,6 +180,7 @@ impl OrcaApp {
                         && timeframe == self.active_tf
                     {
                         if bars.is_empty() {
+                            self.chart_panel.set_loading(false);
                             if self.chart_panel.bars().is_empty() && self.auth.is_none() {
                                 self.reset_to_sample_bars("SAMPLE FALLBACK");
                             }
@@ -265,6 +266,9 @@ impl OrcaApp {
                     }
                 }
                 CoreEvent::Error(err) => {
+                    if err.starts_with("Candle load failed for ") {
+                        self.chart_panel.set_loading(false);
+                    }
                     self.auth_busy = false;
                     self.auth_login_cancel = None;
                     if self.auth.is_none() {

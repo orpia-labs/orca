@@ -4,6 +4,22 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.7.0] - 2026-12-29
+
+### Added
+
+- Adopted the `OBC1` compact binary REST candle history protocol via `pia-sdk` v0.3.0 (`get_candles_typed`) for active charts, detached chart windows, and watchlist daily-change sparklines, with automatic JSON fallback.
+- Added a theme-matched loading spinner overlay when switching chart symbols or timeframes (main and split panes) instead of flashing `No data available`.
+- Enabled live WebSocket orderbook subscriptions for Indonesian stocks (IDX 4-letter tickers and `.JK` aliases) and active REST orderbook polling on F2 Alpha DOM.
+
+### Performance
+
+- Eliminated JSON re-serialization on the live desktop realtime hot path by carrying typed `MarketTick` batches and `OrderBookSnapshot` structs end-to-end from `orca-core` into `orca-app` without intermediate `serde_json::Value` allocations.
+
+### Maintenance
+
+- Cleaned up retired JSON parser/helper compiler warnings across `orca-app` while preserving unit test coverage.
+
 ## [3.6.0] - 2026-12-28
 
 ### Added

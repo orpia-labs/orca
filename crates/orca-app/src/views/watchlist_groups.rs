@@ -108,6 +108,7 @@ impl WatchlistGroupsState {
         state
     }
 
+    #[cfg(test)]
     pub fn save_to_db(&self, db: &Database) -> Result<(), String> {
         let json = serde_json::to_string(self)
             .map_err(|e| format!("Failed to serialize watchlist groups: {e}"))?;
