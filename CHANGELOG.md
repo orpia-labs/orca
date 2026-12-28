@@ -4,6 +4,16 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.6.0] - 2026-12-28
+
+### Added
+
+- Adopted the `OWB1` compact binary WebSocket protocol via `pia-sdk` v0.2.0 (`next_typed_event()`) for hot-path market ticks, initial snapshots, and L2 orderbook updates while keeping JSON fallback for cold-path events (news, social, alerts, and control messages).
+
+### Performance
+
+- Eliminated intermediate `serde_json::Value` DOM parsing for live binary ticks and snapshot ingestion in `orca-core`, reducing bandwidth and CPU overhead per update.
+
 ## [3.5.1] - 2026-12-28
 
 ### Fixed
