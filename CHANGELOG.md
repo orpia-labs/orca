@@ -4,6 +4,18 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.9] - 2026-12-26
+
+### Changed
+
+- add proprietary LICENSE, CODEOWNERS, Dependabot, license badge (`01fea09`)
+
+## [3.4.8] - 2026-12-26
+
+### Changed
+
+- point README links and badges to orpia-labs (`47171b3`)
+
 ## [3.4.7] - 2026-12-23
 
 ### Added
