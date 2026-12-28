@@ -20,7 +20,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 rusqlite = { version = "0.32", features = ["bundled"] }
 directories = "5"
 open = "5"
-pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "7c4524ed8372740abfd60a3dec73add8218a38fd" }
+pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "0c1fc750b2b12e13014366239e147a8adaed8fce" }
 tradingview-rs = { git = "https://github.com/vnquants/tradingview-rs.git", rev = "5794fe4a6f0cfc94383d588f59a389b2ab193389", default-features = false, features = ["rustls-tls"] }
 egui = "0.37"
 eframe = "0.37"

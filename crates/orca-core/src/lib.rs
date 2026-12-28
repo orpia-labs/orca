@@ -60,7 +60,7 @@ pub enum CoreEvent {
     PricesLoaded(serde_json::Value),
     OrderbookLoaded {
         symbol: String,
-        payload: serde_json::Value,
+        result: Result<market_ipc::OrderBookSnapshot, String>,
     },
     NewsLoaded(serde_json::Value),
     SocialPostsLoaded(serde_json::Value),
@@ -270,16 +270,14 @@ fn map_realtime_event(event: &pia::RealtimeEvent) -> Option<CoreEvent> {
         pia::RealtimeEvent::TickBatch { ticks, .. } if !ticks.is_empty() => {
             Some(CoreEvent::TicksUpdated)
         }
-        pia::RealtimeEvent::Orderbook(payload) => {
-            let symbol = payload
-                .get("symbol")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)?;
+        pia::RealtimeEvent::Orderbook(book) => {
+            let symbol = book.symbol.trim();
+            if symbol.is_empty() {
+                return None;
+            }
             Some(CoreEvent::OrderbookLoaded {
-                symbol,
-                payload: payload.clone(),
+                symbol: symbol.to_string(),
+                result: Ok(book.clone()),
             })
         }
         pia::RealtimeEvent::TickBatch { .. } | pia::RealtimeEvent::Status(_) => None,
@@ -1065,17 +1063,20 @@ mod tests {
             }),
             None
         );
-        let ob_payload = serde_json::json!({"symbol": "BTCUSDT_PERP", "bids": []});
+        let ob_snapshot = market_ipc::OrderBookSnapshot {
+            symbol: "BTCUSDT_PERP".into(),
+            ..Default::default()
+        };
         assert_eq!(
-            map_realtime_event(&pia::RealtimeEvent::Orderbook(ob_payload.clone())),
+            map_realtime_event(&pia::RealtimeEvent::Orderbook(ob_snapshot.clone())),
             Some(CoreEvent::OrderbookLoaded {
                 symbol: "BTCUSDT_PERP".into(),
-                payload: ob_payload.clone(),
+                result: Ok(ob_snapshot.clone()),
             })
         );
         assert_eq!(
             map_realtime_event(&pia::RealtimeEvent::Orderbook(
-                serde_json::json!({"bids": []})
+                market_ipc::OrderBookSnapshot::default()
             )),
             None
         );
@@ -1084,7 +1085,7 @@ mod tests {
             CoreEvent::PricesLoaded(serde_json::json!({"items": []})),
             CoreEvent::OrderbookLoaded {
                 symbol: "BTCUSDT_PERP".into(),
-                payload: ob_payload,
+                result: Ok(ob_snapshot),
             },
             CoreEvent::NewsLoaded(serde_json::json!({"items": []})),
             CoreEvent::CalendarLoaded(serde_json::json!({"items": []})),

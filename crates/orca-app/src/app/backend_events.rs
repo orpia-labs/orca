@@ -279,9 +279,9 @@ impl OrcaApp {
                     self.monitor.on_prices_loaded(&payload);
                     self.enqueue_daily_change_targets();
                 }
-                CoreEvent::OrderbookLoaded { symbol, payload } => {
+                CoreEvent::OrderbookLoaded { symbol, result } => {
                     self.monitor
-                        .on_orderbook_loaded(&symbol, &self.active_symbol, &payload);
+                        .on_orderbook_loaded(&symbol, &self.active_symbol, &result);
                 }
                 CoreEvent::NewsLoaded(payload) => {
                     if let Some(err) = payload.get("error").and_then(serde_json::Value::as_str) {

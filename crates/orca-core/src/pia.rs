@@ -152,10 +152,10 @@ pub enum RealtimeEvent {
     Disconnected(Option<String>),
     TickBatch {
         ticks: Vec<MarketTick>,
-        active_ticks: Vec<serde_json::Value>,
+        active_ticks: Vec<MarketTick>,
         other_events: Vec<serde_json::Value>,
     },
-    Orderbook(serde_json::Value),
+    Orderbook(crate::market_ipc::OrderBookSnapshot),
     Status(serde_json::Value),
 }
 
@@ -413,9 +413,8 @@ impl SubscriptionTracker {
 #[derive(Default)]
 struct StagedRealtime {
     ticks: HashMap<String, MarketTick>,
-    active_market_ticks: Vec<MarketTick>,
-    active_ticks: Vec<serde_json::Value>,
-    orderbook: Option<serde_json::Value>,
+    active_ticks: Vec<MarketTick>,
+    orderbook: Option<crate::market_ipc::OrderBookSnapshot>,
     other_events: Vec<serde_json::Value>,
 }
 
@@ -454,14 +453,11 @@ impl RealtimeSink {
         self.emit(RealtimeEvent::Status(status));
     }
 
-    fn stage_tick(&self, tick: MarketTick, active_raw: Option<serde_json::Value>) {
+    fn stage_tick(&self, tick: MarketTick, is_active: bool) {
         let flush_now = {
             let mut staged = lock_or_recover(&self.staged);
-            if let Some(raw) = active_raw {
-                if staged.active_ticks.len() < MAX_ACTIVE_TICKS_PER_FRAME {
-                    staged.active_market_ticks.push(tick.clone());
-                    staged.active_ticks.push(raw);
-                }
+            if is_active && staged.active_ticks.len() < MAX_ACTIVE_TICKS_PER_FRAME {
+                staged.active_ticks.push(tick.clone());
             }
             staged.ticks.insert(tick.s.clone(), tick);
             staged.active_ticks.len() >= MAX_ACTIVE_TICKS_PER_FRAME
@@ -486,7 +482,7 @@ impl RealtimeSink {
         });
     }
 
-    fn stage_orderbook(&self, book: serde_json::Value) {
+    fn stage_orderbook(&self, book: crate::market_ipc::OrderBookSnapshot) {
         {
             let mut staged = lock_or_recover(&self.staged);
             staged.orderbook = Some(book);
@@ -510,10 +506,9 @@ impl RealtimeSink {
     }
 
     fn commit_staged(&self) {
-        let (ticks, active_market_ticks, active_ticks, orderbook, other_events) = {
+        let (ticks, active_ticks, orderbook, other_events) = {
             let mut staged = lock_or_recover(&self.staged);
             if staged.ticks.is_empty()
-                && staged.active_market_ticks.is_empty()
                 && staged.active_ticks.is_empty()
                 && staged.orderbook.is_none()
                 && staged.other_events.is_empty()
@@ -521,22 +516,15 @@ impl RealtimeSink {
                 return;
             }
             let ticks: Vec<MarketTick> = staged.ticks.drain().map(|(_, v)| v).collect();
-            let active_market_ticks = std::mem::take(&mut staged.active_market_ticks);
             let active_ticks = std::mem::take(&mut staged.active_ticks);
             let orderbook = staged.orderbook.take();
             let other_events = std::mem::take(&mut staged.other_events);
-            (
-                ticks,
-                active_market_ticks,
-                active_ticks,
-                orderbook,
-                other_events,
-            )
+            (ticks, active_ticks, orderbook, other_events)
         };
 
-        if !ticks.is_empty() || !active_market_ticks.is_empty() {
+        if !ticks.is_empty() || !active_ticks.is_empty() {
             self.tick_hub
-                .push_batch_with_active(ticks.clone(), active_market_ticks);
+                .push_batch_with_active(ticks.clone(), active_ticks.clone());
         }
         if !ticks.is_empty() || !active_ticks.is_empty() || !other_events.is_empty() {
             self.emit(RealtimeEvent::TickBatch {
@@ -590,10 +578,8 @@ fn process_typed_realtime_event(
         pia_sdk::RealtimeStreamEvent::Tick(t) => {
             let native_tick = market_tick_from_wire(&t);
             if native_tick.p > 0.0 && native_tick.p.is_finite() && !native_tick.s.is_empty() {
-                let active_raw = tracker
-                    .is_active_symbol(&native_tick.s)
-                    .then(|| t.to_tick_json());
-                sink.stage_tick(native_tick, active_raw);
+                let is_active = tracker.is_active_symbol(&native_tick.s);
+                sink.stage_tick(native_tick, is_active);
             }
         }
         pia_sdk::RealtimeStreamEvent::Snapshot(items) => {
@@ -606,7 +592,9 @@ fn process_typed_realtime_event(
         }
         pia_sdk::RealtimeStreamEvent::Orderbook(ob) => {
             if tracker.should_emit_orderbook(&ob.symbol) {
-                sink.stage_orderbook(ob.to_book_json());
+                if let Some(snapshot) = crate::market_ipc::orderbook_snapshot_from_wire(&ob) {
+                    sink.stage_orderbook(snapshot);
+                }
             }
         }
         pia_sdk::RealtimeStreamEvent::Candle(c) => {
@@ -638,7 +626,9 @@ fn process_realtime_message(
             .and_then(|s| s.as_str());
         if ob_sym.is_some_and(|s| tracker.should_emit_orderbook(s)) {
             if let Some(book) = msg.get("data").and_then(|d| d.get("book")) {
-                sink.stage_orderbook(book.clone());
+                if let Ok(snapshot) = crate::market_ipc::orderbook_snapshot_from_json(book) {
+                    sink.stage_orderbook(snapshot);
+                }
             }
         }
         return;
@@ -669,11 +659,9 @@ fn process_realtime_message(
     });
     if let Some(tick) = tick_val {
         if let Some(native_tick) = market_tick_from_json(tick, true) {
-            let active_raw = tracker
-                .is_active_symbol(&native_tick.s)
-                .then(|| tick.clone());
+            let is_active = tracker.is_active_symbol(&native_tick.s);
             // Never filter out non-active symbols: all watchlist & heatmap prices stay live.
-            sink.stage_tick(native_tick, active_raw);
+            sink.stage_tick(native_tick, is_active);
         }
         return;
     }
@@ -996,6 +984,41 @@ impl PiaService {
                 .await
                 .map_err(|e| e.to_string())
         }
+    }
+
+    pub async fn get_candles_typed(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        limit: Option<u32>,
+        before: Option<i64>,
+    ) -> Result<pia_sdk::WireCandleHistoryPage, String> {
+        let symbol = crate::chart_history::canonical(symbol);
+        get_pia_client()?
+            .get_candles_typed(&symbol, timeframe, limit, before)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn get_candles_typed_with_fallback(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        limit: Option<u32>,
+        before: Option<i64>,
+    ) -> Result<crate::chart_history::CandleHistoryPage, String> {
+        let symbol = crate::chart_history::canonical(symbol);
+        let primary = self
+            .get_candles_typed(&symbol, timeframe, limit, before)
+            .await;
+        crate::chart_history::with_fallback_typed(
+            primary,
+            symbol,
+            timeframe.to_string(),
+            limit,
+            before,
+        )
+        .await
     }
 
     pub async fn get_candles_with_fallback(
@@ -1348,12 +1371,12 @@ pub(crate) mod tests {
         process_realtime_message(
             &service.sink,
             &tracker,
-            json!({"event": "orderbook.snapshot", "data": {"book": {"symbol": "BTCUSDT_PERP", "bids": []}}}),
+            json!({"event": "orderbook.snapshot", "data": {"book": {"symbol": "BTCUSDT_PERP", "bids": [], "asks": []}}}),
         );
         process_realtime_message(
             &service.sink,
             &tracker,
-            json!({"event": "orderbook.snapshot", "data": {"book": {"symbol": "ETHUSDT_PERP", "bids": []}}}),
+            json!({"event": "orderbook.snapshot", "data": {"book": {"symbol": "ETHUSDT_PERP", "bids": [], "asks": []}}}),
         );
         process_realtime_message(
             &service.sink,
@@ -1389,7 +1412,7 @@ pub(crate) mod tests {
         let captured = lock_or_recover(&events);
         assert!(captured.iter().any(|ev| matches!(
             ev,
-            RealtimeEvent::Orderbook(book) if book["symbol"] == "BTCUSDT_PERP"
+            RealtimeEvent::Orderbook(book) if book.symbol == "BTCUSDT_PERP"
         )));
         assert!(captured.iter().any(|ev| matches!(
             ev,
@@ -1421,7 +1444,7 @@ pub(crate) mod tests {
                 live: Some(true),
                 ..Default::default()
             },
-            None,
+            false,
         );
         service.sink.stage_tick(
             MarketTick {
@@ -1433,7 +1456,7 @@ pub(crate) mod tests {
                 live: Some(true),
                 ..Default::default()
             },
-            None,
+            false,
         );
 
         let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -1588,11 +1611,11 @@ pub(crate) mod tests {
         let captured = lock_or_recover(&events);
         assert!(captured.iter().any(|ev| matches!(
             ev,
-            RealtimeEvent::Orderbook(book) if book["symbol"] == "BTCUSDT_PERP" && book["bids"].as_array().is_some_and(|b| b.len() == 1)
+            RealtimeEvent::Orderbook(book) if book.symbol == "BTCUSDT_PERP" && book.bids.len() == 1
         )));
         assert!(!captured.iter().any(|ev| matches!(
             ev,
-            RealtimeEvent::Orderbook(book) if book["symbol"] == "ETHUSDT_PERP"
+            RealtimeEvent::Orderbook(book) if book.symbol == "ETHUSDT_PERP"
         )));
         assert!(captured.iter().any(|ev| matches!(
             ev,

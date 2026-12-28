@@ -696,25 +696,19 @@ fn finite_add(a: f64, b: f64) -> f64 {
     }
 }
 
-fn parse_book_levels(raw_levels: &[Value], descending: bool) -> Vec<(f64, f64)> {
-    let mut parsed: Vec<(f64, f64)> = raw_levels
+fn sort_and_coalesce_snapshot_levels(
+    levels: &[orca_core::market_ipc::OrderBookLevel],
+    descending: bool,
+) -> Vec<(f64, f64)> {
+    let mut parsed: Vec<(f64, f64)> = levels
         .iter()
-        .filter_map(|lvl| {
-            let (price_val, size_val) = if let Some(arr) = lvl.as_array() {
-                (arr.first()?, arr.get(1)?)
-            } else {
-                let p = lvl.get("price")?;
-                let s = lvl
-                    .get("size")
-                    .or_else(|| lvl.get("qty"))
-                    .or_else(|| lvl.get("quantity"))
-                    .or_else(|| lvl.get("amount"))?;
-                (p, s)
-            };
-            let price = json_pos_f64(price_val)?;
-            let size = json_pos_f64(size_val)?;
-            Some((price, size))
+        .filter(|lvl| {
+            lvl.price.is_finite()
+                && lvl.price > 0.0
+                && lvl.quantity.is_finite()
+                && lvl.quantity > 0.0
         })
+        .map(|lvl| (lvl.price, lvl.quantity))
         .collect();
 
     if descending {
@@ -723,7 +717,6 @@ fn parse_book_levels(raw_levels: &[Value], descending: bool) -> Vec<(f64, f64)> 
         parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
-    // Coalesce identical price levels after sorting so cumulative depth stays clean.
     let mut merged: Vec<(f64, f64)> = Vec::with_capacity(parsed.len());
     for (price, size) in parsed {
         if let Some(last) = merged.last_mut() {
@@ -737,25 +730,11 @@ fn parse_book_levels(raw_levels: &[Value], descending: bool) -> Vec<(f64, f64)> 
     merged
 }
 
-pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
-    if !payload.is_object() {
-        return Err("Order book payload must be a JSON object".into());
-    }
-    if payload.get("synthetic").and_then(Value::as_bool) == Some(true) {
-        return Err("Synthetic order book snapshot rejected".into());
-    }
-
-    let raw_bids = payload
-        .get("bids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Order book missing bids array".to_string())?;
-    let raw_asks = payload
-        .get("asks")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Order book missing asks array".to_string())?;
-
-    let raw_bids_sorted = parse_book_levels(raw_bids, true);
-    let raw_asks_sorted = parse_book_levels(raw_asks, false);
+pub fn build_orderbook_view(
+    snapshot: &orca_core::market_ipc::OrderBookSnapshot,
+) -> Result<OrderBookView, String> {
+    let raw_bids_sorted = sort_and_coalesce_snapshot_levels(&snapshot.bids, true);
+    let raw_asks_sorted = sort_and_coalesce_snapshot_levels(&snapshot.asks, false);
 
     let (Some(&(best_bid, _)), Some(&(best_ask, _))) =
         (raw_bids_sorted.first(), raw_asks_sorted.first())
@@ -825,12 +804,8 @@ pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
         .collect();
 
     let max_cumulative = bid_cum.max(ask_cum);
-    let symbol = json_first_str(payload, &["symbol"])
-        .map(|s| s.to_ascii_uppercase())
-        .unwrap_or_default();
-
     Ok(OrderBookView {
-        symbol,
+        symbol: snapshot.symbol.trim().to_ascii_uppercase(),
         bids,
         asks,
         best_bid,
@@ -841,19 +816,19 @@ pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
         wall_threshold,
         max_level_size,
         max_cumulative,
-        venue: json_first_str(payload, &["venue"]),
-        instrument_id: json_first_str(payload, &["instrument_id"]),
-        size_unit: json_first_str(payload, &["size_unit"]),
-        depth_type: json_first_str(payload, &["depth_type"]),
-        source_timestamp_ms: payload
-            .get("source_timestamp_ms")
-            .and_then(json_timestamp_ms),
-        received_at_ms: payload.get("received_at_ms").and_then(json_timestamp_ms),
-        is_live: payload
-            .get("is_live")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        venue: snapshot.venue.clone(),
+        instrument_id: snapshot.instrument_id.clone(),
+        size_unit: snapshot.size_unit.clone(),
+        depth_type: snapshot.depth_type.clone(),
+        source_timestamp_ms: snapshot.source_timestamp_ms,
+        received_at_ms: snapshot.received_at_ms,
+        is_live: snapshot.is_live,
     })
+}
+
+pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
+    let snapshot = orca_core::market_ipc::orderbook_snapshot_from_json(payload)?;
+    build_orderbook_view(&snapshot)
 }
 
 impl TradeTapeEntry {

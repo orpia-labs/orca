@@ -363,6 +363,58 @@ pub fn compute_baseline_close(candles: &[HourlyCandle], now_ms: i64, symbol: &st
     }
 }
 
+/// Computes baseline close and up to 24 recent hourly closes directly from typed `OBC1` bars.
+pub fn compute_daily_change_from_wire_bars(
+    symbol: &str,
+    bars: &[pia_sdk::WireCandleHistoryBar],
+    now_ms: i64,
+) -> DailyChangeResult {
+    let mut parsed: Vec<HourlyCandle> = bars
+        .iter()
+        .filter_map(|bar| {
+            let time_ms = if bar.time_ms > 0 && bar.time_ms < 100_000_000_000 {
+                bar.time_ms.saturating_mul(1000)
+            } else {
+                bar.time_ms
+            };
+            if time_ms <= 0 || !bar.close.is_finite() || bar.close <= 0.0 {
+                return None;
+            }
+            let open = if bar.open.is_finite() && bar.open > 0.0 {
+                bar.open
+            } else {
+                bar.close
+            };
+            Some(HourlyCandle {
+                time_ms,
+                open,
+                close: bar.close,
+            })
+        })
+        .collect();
+    if parsed.is_empty() {
+        return DailyChangeResult::default();
+    }
+    parsed.sort_by_key(|c| c.time_ms);
+    let mut candles: Vec<HourlyCandle> = Vec::with_capacity(parsed.len());
+    for candle in parsed {
+        if let Some(last) = candles.last_mut() {
+            if last.time_ms == candle.time_ms {
+                *last = candle;
+                continue;
+            }
+        }
+        candles.push(candle);
+    }
+    let baseline_close = compute_baseline_close(&candles, now_ms, symbol);
+    let start = candles.len().saturating_sub(MAX_SPARK_POINTS);
+    let spark_closes = candles[start..].iter().map(|c| c.close).collect();
+    DailyChangeResult {
+        baseline_close,
+        spark_closes,
+    }
+}
+
 /// Computes baseline close and up to 24 recent hourly closes for watchlist sparklines.
 pub fn compute_daily_change_from_payload(
     symbol: &str,
@@ -555,5 +607,31 @@ mod tests {
         assert_eq!(empty, DailyChangeResult::default());
         assert_eq!(pct_change_from_baseline(100.0, 0.0), None);
         assert_eq!(pct_change_from_baseline(f64::NAN, 100.0), None);
+    }
+
+    #[test]
+    fn wire_bars_daily_change_matches_json_payload() {
+        let base_sec = 1_700_000_000_i64;
+        let mut json_items = Vec::new();
+        let mut wire_bars = Vec::new();
+        for i in 0..30_i64 {
+            let t = base_sec + i * 3600;
+            let o = 100.0 + i as f64;
+            let c = 101.0 + i as f64;
+            json_items.push(json!({ "time": t, "open": o, "close": c }));
+            wire_bars.push(pia_sdk::WireCandleHistoryBar {
+                time_ms: t * 1000,
+                open: o,
+                high: c + 1.0,
+                low: o - 1.0,
+                close: c,
+                volume: 10.0,
+            });
+        }
+        let now_ms = (base_sec + 30 * 3600) * 1000;
+        let from_json =
+            compute_daily_change_from_payload("BTCUSDT_PERP", &json!({ "items": json_items }), now_ms);
+        let from_wire = compute_daily_change_from_wire_bars("BTCUSDT_PERP", &wire_bars, now_ms);
+        assert_eq!(from_wire, from_json);
     }
 }

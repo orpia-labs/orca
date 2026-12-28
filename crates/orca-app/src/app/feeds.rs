@@ -119,12 +119,12 @@ impl OrcaApp {
                 if cancel.load(Ordering::SeqCst) {
                     return;
                 }
-                let payload = match pia.get_orderbook(&symbol).await {
-                    Ok(val) => val,
-                    Err(err) => serde_json::json!({ "error": err }),
+                let result = match pia.get_orderbook(&symbol).await {
+                    Ok(val) => orca_core::market_ipc::orderbook_snapshot_from_json(&val),
+                    Err(err) => Err(err),
                 };
                 if !cancel.load(Ordering::SeqCst) {
-                    events.emit(CoreEvent::OrderbookLoaded { symbol, payload });
+                    events.emit(CoreEvent::OrderbookLoaded { symbol, result });
                 }
             });
         }
