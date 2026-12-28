@@ -127,7 +127,15 @@ jobs:
           fi
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
-            git push origin HEAD:main
+            if ! git push origin HEAD:main; then
+              if git diff --quiet "${GITHUB_SHA}" HEAD -- Cargo.toml Cargo.lock; then
+                echo "::warning::Protected branch blocked changelog commit push; tagging ${GITHUB_SHA} because Cargo.toml and Cargo.lock already match ${RELEASE_TAG}."
+                git reset --hard "${GITHUB_SHA}"
+              else
+                echo "::error::Protected branch main rejected automatic version bump push. Bump Cargo.toml, Cargo.lock, and CHANGELOG.md in a Pull Request before releasing ${RELEASE_TAG}."
+                exit 1
+              fi
+            fi
           fi
           if ! git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
             git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"

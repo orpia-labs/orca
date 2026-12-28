@@ -458,6 +458,16 @@ pub(crate) fn map_keyring_read_result(
     }
 }
 
+pub(crate) fn map_keyring_delete_result(res: keyring::Result<()>) -> Result<(), String> {
+    match res {
+        Ok(())
+        | Err(keyring::Error::NoEntry)
+        | Err(keyring::Error::NoStorageAccess(_))
+        | Err(keyring::Error::PlatformFailure(_)) => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -552,6 +562,23 @@ pub(crate) mod tests {
             map_keyring_read_result(Ok("secret-payload".to_string())),
             Ok(Some("secret-payload".to_string()))
         );
+
+        let del_no_access = keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "secret service locked",
+        )));
+        let del_platform_err = keyring::Error::PlatformFailure(Box::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "dbus unavailable",
+        )));
+        assert_eq!(map_keyring_delete_result(Ok(())), Ok(()));
+        assert_eq!(
+            map_keyring_delete_result(Err(keyring::Error::NoEntry)),
+            Ok(())
+        );
+        assert_eq!(map_keyring_delete_result(Err(del_no_access)), Ok(()));
+        assert_eq!(map_keyring_delete_result(Err(del_platform_err)), Ok(()));
+        assert!(map_keyring_delete_result(Err(keyring::Error::TooLong("attr".into(), 1))).is_err());
     }
 
     #[test]
