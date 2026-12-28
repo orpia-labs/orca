@@ -389,6 +389,7 @@ function parseArgs(argv) {
   const opts = {
     bump: "auto",
     dryRun: false,
+    allowExistingTag: false,
     tag: "",
     outputJson: "",
     notesOut: "",
@@ -400,6 +401,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--dry-run") {
       opts.dryRun = true;
+    } else if (arg === "--allow-existing-tag") {
+      opts.allowExistingTag = true;
     } else if (arg === "--bump" && argv[i + 1]) {
       opts.bump = argv[++i];
     } else if (arg === "--tag" && argv[i + 1]) {
@@ -478,6 +481,9 @@ export function runReleaseBump(opts) {
     explicitTagVersion = tagVersion;
     logBaseTag = validTags.find((t) => t !== explicitTag) || null;
   }
+  if (opts.bump === "manifest" && currentTagExists && opts.allowExistingTag) {
+    logBaseTag = validTags.find((t) => t !== currentTag) || null;
+  }
 
   const logArgs = logBaseTag
     ? ["log", `${logBaseTag}..HEAD`, "--pretty=format:%H%x1f%s%x1f%b%x1e"]
@@ -510,6 +516,51 @@ export function runReleaseBump(opts) {
     bumpType = "tag";
     nextVersion = explicitTagVersion;
     shouldRelease = true;
+  } else if (opts.bump === "manifest") {
+    if (currentTagExists) {
+      if (!opts.allowExistingTag) {
+        return {
+          shouldRelease: false,
+          reason: `Tag ${currentTag} already exists for workspace version ${currentVersion}; bump Cargo.toml in a PR to trigger a release.`,
+          currentVersion,
+          nextVersion: currentVersion,
+          tag: currentTag,
+          bumpType: "none",
+          latestTag,
+          commitCount: commits.length,
+          releaseNotes: "",
+        };
+      }
+      if (!opts.dryRun) {
+        const tagCommit = runGit(rootDir, ["rev-parse", `${currentTag}^{commit}`], true);
+        const headCommit = runGit(rootDir, ["rev-parse", "HEAD"], true);
+        if (tagCommit && headCommit && tagCommit !== headCommit) {
+          throw new Error(
+            `Tag "${currentTag}" points to ${tagCommit.slice(0, 7)}, not HEAD (${headCommit.slice(0, 7)}). Bump Cargo.toml in a PR for a new release.`,
+          );
+        }
+      }
+      bumpType = "manifest";
+      nextVersion = currentVersion;
+      shouldRelease = true;
+    } else {
+      if (latestTag && compareSemver(currentVersion, latestTag.replace(/^v/i, "")) <= 0) {
+        return {
+          shouldRelease: false,
+          reason: `Workspace version ${currentVersion} is not greater than latest release tag ${latestTag}.`,
+          currentVersion,
+          nextVersion: currentVersion,
+          tag: currentTag,
+          bumpType: "none",
+          latestTag,
+          commitCount: commits.length,
+          releaseNotes: "",
+        };
+      }
+      bumpType = latestTag ? "manifest" : "initial";
+      nextVersion = currentVersion;
+      shouldRelease = true;
+    }
   } else if (!currentTagExists && (opts.bump === "auto" || opts.bump === "initial" || opts.bump === "none")) {
     bumpType = "initial";
     nextVersion = currentVersion;
@@ -562,7 +613,7 @@ export function runReleaseBump(opts) {
     fs.writeFileSync(opts.notesOut, `${releaseNotes}\n`, "utf8");
   }
 
-  if (!opts.dryRun && shouldRelease && opts.bump !== "tag") {
+  if (!opts.dryRun && shouldRelease && opts.bump !== "tag" && opts.bump !== "manifest") {
     if (hasPkgJson) {
       fs.writeFileSync(pkgPath, updateJsonVersion(pkgContent, nextVersion), "utf8");
     }

@@ -4,6 +4,16 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.5.1] - 2026-12-28
+
+### Fixed
+
+- Removed the intrusive top `NOTICE: PIA realtime feed disconnected — reconnecting in background` banner from the desktop shell while retaining connection state in the bottom status bar, Watchlist `LIVE`/`OFFLINE` indicator, and `F6` System Log (`#11`).
+
+### Changed
+
+- Updated `Release ORCA Enterprise` workflow and `scripts/release-bump.mjs` (`--bump manifest`) for protected `main` branches so ordinary PR merges skip cleanly without pushing commits to `main`, while PRs that bump `Cargo.toml` automatically tag and publish releases.
+
 ## [3.5.0] - 2026-12-28
 
 ### Added

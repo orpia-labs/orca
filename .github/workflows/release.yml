@@ -8,11 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump level
+        description: Version bump mode (use manifest on protected main; patch/minor/major require dry_run=true)
         type: choice
-        default: patch
+        default: manifest
         options:
-          - auto
+          - manifest
           - patch
           - minor
           - major
@@ -73,47 +73,59 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Compute version and update changelog
+      - name: Resolve release version and notes
         id: bump
         shell: bash
         run: |
-          BUMP_MODE="auto"
-          DRY_FLAG=""
+          BUMP_MODE="manifest"
+          DRY_FLAG="--dry-run"
+          EXTRA_FLAGS=""
           TAG_NAME=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             BUMP_MODE="${{ inputs.bump }}"
             if [ "${{ inputs.dry_run }}" = "true" ]; then
               DRY_FLAG="--dry-run"
+              if [ "$BUMP_MODE" = "manifest" ]; then
+                EXTRA_FLAGS="--allow-existing-tag"
+              fi
+            elif [ "$BUMP_MODE" != "manifest" ]; then
+              echo "::error::Protected branch main does not allow automatic version-bump commits. Run 'bun scripts/release-bump.mjs --bump ${BUMP_MODE}' in a Pull Request and merge to main to release automatically, or enable dry_run=true."
+              exit 1
+            else
+              DRY_FLAG=""
+              EXTRA_FLAGS="--allow-existing-tag"
             fi
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             BUMP_MODE="tag"
             DRY_FLAG="--dry-run"
             TAG_NAME="${{ github.ref_name }}"
           fi
-          if [ -n "$TAG_NAME" ]; then
-            bun scripts/release-bump.mjs \
-              --bump "$BUMP_MODE" \
-              $DRY_FLAG \
-              --tag "$TAG_NAME" \
-              --output-json release-meta.json \
-              --notes-out release-notes.md
-          else
-            bun scripts/release-bump.mjs \
-              --bump "$BUMP_MODE" \
-              $DRY_FLAG \
-              --output-json release-meta.json \
-              --notes-out release-notes.md
+          CMD=(bun scripts/release-bump.mjs --bump "$BUMP_MODE")
+          if [ -n "$DRY_FLAG" ]; then
+            CMD+=("$DRY_FLAG")
           fi
+          if [ -n "$EXTRA_FLAGS" ]; then
+            CMD+=("$EXTRA_FLAGS")
+          fi
+          if [ -n "$TAG_NAME" ]; then
+            CMD+=(--tag "$TAG_NAME")
+          fi
+          CMD+=(--output-json release-meta.json --notes-out release-notes.md)
+          "${CMD[@]}"
           SHOULD_RELEASE=$(jq -r '.shouldRelease' release-meta.json)
           VERSION=$(jq -r '.nextVersion' release-meta.json)
           TAG=$(jq -r '.tag' release-meta.json)
           BUMP_TYPE=$(jq -r '.bumpType' release-meta.json)
+          if [ "$SHOULD_RELEASE" != "true" ]; then
+            REASON=$(jq -r '.reason // "No release needed"' release-meta.json)
+            echo "Skipping release: ${REASON}"
+          fi
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "bump_type=${BUMP_TYPE}" >> "$GITHUB_OUTPUT"
 
-      - name: Commit release metadata and push tag
+      - name: Push release tag
         if: steps.bump.outputs.should_release == 'true' && github.ref_type != 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
         shell: bash
         env:
@@ -121,25 +133,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml CHANGELOG.md
-          if [ -f Cargo.lock ] && git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
-            git add Cargo.lock
-          fi
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
-            if ! git push origin HEAD:main; then
-              if git diff --quiet "${GITHUB_SHA}" HEAD -- Cargo.toml Cargo.lock; then
-                echo "::warning::Protected branch blocked changelog commit push; tagging ${GITHUB_SHA} because Cargo.toml and Cargo.lock already match ${RELEASE_TAG}."
-                git reset --hard "${GITHUB_SHA}"
-              else
-                echo "::error::Protected branch main rejected automatic version bump push. Bump Cargo.toml, Cargo.lock, and CHANGELOG.md in a Pull Request before releasing ${RELEASE_TAG}."
-                exit 1
-              fi
-            fi
-          fi
           if ! git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
-            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}" "${GITHUB_SHA}"
             git push origin "refs/tags/${RELEASE_TAG}"
+          else
+            echo "Release tag ${RELEASE_TAG} already exists on ${GITHUB_SHA}; reusing tag."
           fi
 
       - name: Upload release notes artifact

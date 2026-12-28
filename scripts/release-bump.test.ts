@@ -290,3 +290,119 @@ describe("tag-triggered release mode", () => {
     }
   });
 });
+
+describe("manifest release mode (protected main)", () => {
+  test("skips already-tagged versions, releases bumped untagged versions read-only, rejects downgrades, and validates allowExistingTag", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-manifest-release-"));
+    try {
+      const run = (cmd, args) =>
+        execFileSync(cmd, args, { cwd: tempDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+      run("git", ["init"]);
+      run("git", ["config", "user.name", "ORCA Test"]);
+      run("git", ["config", "user.email", "test@example.com"]);
+
+      const cargo350 =
+        '[workspace]\nresolver = "2"\nmembers = []\n\n[workspace.package]\nversion = "3.5.0"\n';
+      const changelog350 =
+        "# Changelog\n\n## [3.5.0] - 2026-12-28\n\n### Added\n\n- Initial 3.5.0.\n";
+      fs.writeFileSync(path.join(tempDir, "Cargo.toml"), cargo350, "utf8");
+      fs.writeFileSync(path.join(tempDir, "CHANGELOG.md"), changelog350, "utf8");
+      run("git", ["add", "."]);
+      run("git", ["commit", "-m", "chore(release): v3.5.0"]);
+      run("git", ["tag", "-a", "v3.5.0", "-m", "Release v3.5.0"]);
+
+      // Ordinary PR commit without bumping version -> clean skip, no mutation.
+      fs.writeFileSync(path.join(tempDir, "README.md"), "update\n", "utf8");
+      run("git", ["add", "README.md"]);
+      run("git", ["commit", "-m", "fix(ui): ordinary change"]);
+      const skipRes = runReleaseBump({
+        bump: "manifest",
+        dryRun: true,
+        rootDir: tempDir,
+      });
+      expect(skipRes.shouldRelease).toBe(false);
+      expect(skipRes.bumpType).toBe("none");
+      expect(fs.readFileSync(path.join(tempDir, "Cargo.toml"), "utf8")).toBe(cargo350);
+      expect(fs.readFileSync(path.join(tempDir, "CHANGELOG.md"), "utf8")).toBe(changelog350);
+
+      // Downgraded untagged workspace version -> clean skip.
+      const cargo349 =
+        '[workspace]\nresolver = "2"\nmembers = []\n\n[workspace.package]\nversion = "3.4.9"\n';
+      fs.writeFileSync(path.join(tempDir, "Cargo.toml"), cargo349, "utf8");
+      run("git", ["add", "Cargo.toml"]);
+      run("git", ["commit", "-m", "chore: downgrade test"]);
+      const downgradeRes = runReleaseBump({
+        bump: "manifest",
+        dryRun: true,
+        rootDir: tempDir,
+      });
+      expect(downgradeRes.shouldRelease).toBe(false);
+      expect(downgradeRes.bumpType).toBe("none");
+
+      // Release PR bumping Cargo.toml to 3.5.1 with curated CHANGELOG.md -> release read-only even with dryRun=false.
+      const cargo351 =
+        '[workspace]\nresolver = "2"\nmembers = []\n\n[workspace.package]\nversion = "3.5.1"\n';
+      const changelog351 =
+        "# Changelog\n\n## [3.5.1] - 2026-12-28\n\n### Fixed\n\n- Removed intrusive WS banner.\n\n## [3.5.0] - 2026-12-28\n\n### Added\n\n- Initial 3.5.0.\n";
+      fs.writeFileSync(path.join(tempDir, "Cargo.toml"), cargo351, "utf8");
+      fs.writeFileSync(path.join(tempDir, "CHANGELOG.md"), changelog351, "utf8");
+      run("git", ["add", "Cargo.toml", "CHANGELOG.md"]);
+      run("git", ["commit", "-m", "chore(release): bump to v3.5.1"]);
+
+      const notesOut = path.join(tempDir, "out", "release-notes.md");
+      const releaseRes = runReleaseBump({
+        bump: "manifest",
+        dryRun: false,
+        rootDir: tempDir,
+        notesOut,
+      });
+      expect(releaseRes.shouldRelease).toBe(true);
+      expect(releaseRes.nextVersion).toBe("3.5.1");
+      expect(releaseRes.tag).toBe("v3.5.1");
+      expect(releaseRes.bumpType).toBe("manifest");
+      expect(releaseRes.releaseNotes).toContain("Removed intrusive WS banner.");
+      expect(releaseRes.releaseNotes).not.toContain("Initial 3.5.0.");
+      expect(fs.readFileSync(notesOut, "utf8")).toContain("Removed intrusive WS banner.");
+      expect(fs.readFileSync(path.join(tempDir, "Cargo.toml"), "utf8")).toBe(cargo351);
+      expect(fs.readFileSync(path.join(tempDir, "CHANGELOG.md"), "utf8")).toBe(changelog351);
+
+      // allowExistingTag on HEAD matching v3.5.1 -> succeeds with notes since v3.5.0.
+      run("git", ["tag", "-a", "v3.5.1", "-m", "Release v3.5.1"]);
+      const rerunRes = runReleaseBump({
+        bump: "manifest",
+        dryRun: false,
+        allowExistingTag: true,
+        rootDir: tempDir,
+      });
+      expect(rerunRes.shouldRelease).toBe(true);
+      expect(rerunRes.nextVersion).toBe("3.5.1");
+      expect(rerunRes.releaseNotes).toContain("Removed intrusive WS banner.");
+
+      // New commit after v3.5.1 without version bump: allowExistingTag dryRun=false throws, dryRun=true passes.
+      fs.writeFileSync(path.join(tempDir, "README.md"), "after tag\n", "utf8");
+      run("git", ["add", "README.md"]);
+      run("git", ["commit", "-m", "docs: after release"]);
+
+      expect(() =>
+        runReleaseBump({
+          bump: "manifest",
+          dryRun: false,
+          allowExistingTag: true,
+          rootDir: tempDir,
+        }),
+      ).toThrow('Tag "v3.5.1" points to');
+
+      const dryRerunRes = runReleaseBump({
+        bump: "manifest",
+        dryRun: true,
+        allowExistingTag: true,
+        rootDir: tempDir,
+      });
+      expect(dryRerunRes.shouldRelease).toBe(true);
+      expect(dryRerunRes.nextVersion).toBe("3.5.1");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
