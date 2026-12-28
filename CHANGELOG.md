@@ -4,6 +4,22 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.5.0] - 2026-12-28
+
+### Added
+
+- Added desktop Sync Platform integration (`orca-core` `SyncService`, SQLite v9 sync schema, delta/outbox engine, WebSocket live sync listener, E2EE vault lifecycle, and isolated per-account vault keyring slots).
+- Added Community workspace, multimodal AI vision image normalization (EXIF orientation + JPEG/GIF/WebP), and desktop Settings & AI thread sync integration.
+
+### Changed
+
+- Pinned `orca-sync-protocol` to the public `orpia-labs/orca-sync-protocol` repository and aligned workspace release version to `3.5.0`.
+
+### Fixed
+
+- Guarded vault/session epochs, targeted `sync_meta` updates, outbox backoff/LWW handling, and degraded OS keyring deletion gracefully on headless Linux environments.
+- Hardened `Release ORCA Enterprise` workflow so protected `main` branches tag cleanly without failing on bot pushes when `Cargo.toml` and `Cargo.lock` already match the release version.
+
 ## [3.4.9] - 2026-12-26
 
 ### Changed

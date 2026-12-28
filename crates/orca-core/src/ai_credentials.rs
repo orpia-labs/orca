@@ -4,7 +4,9 @@ use orca_sync_protocol::dto::VaultEntry;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::auth::{read_keyring_secret, CREDENTIAL_SERVICE};
+use crate::auth::{
+    map_keyring_delete_result, map_keyring_entry_result, read_keyring_secret, CREDENTIAL_SERVICE,
+};
 
 const ACCOUNT: &str = "ai-provider";
 const VAULT_DEK_PREFIX: &str = "sync-vault-dek:";
@@ -100,25 +102,22 @@ pub(crate) fn validate_vault_active_entry(entry_json: &str) -> Result<(), String
 }
 
 fn delete_keyring_account(account: &str, err_msg: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(CREDENTIAL_SERVICE, account)
-        .map_err(|_| "Desktop credential storage is unavailable".to_string())?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err(err_msg.to_string()),
-    }
+    let Some(entry) = map_keyring_entry_result(keyring::Entry::new(CREDENTIAL_SERVICE, account))
+        .map_err(|_| "Desktop credential storage is unavailable".to_string())?
+    else {
+        return Ok(());
+    };
+    map_keyring_delete_result(entry.delete_credential()).map_err(|_| err_msg.to_string())
 }
 
 /// Persists validated AI provider credentials in the OS keyring, separate from Google login.
 pub fn save_ai_provider_credentials(content: String) -> Result<(), String> {
     let credentials = validate(&content)?;
+    if credentials.api_key.is_empty() {
+        return delete_keyring_account(ACCOUNT, "Could not clear AI provider credentials");
+    }
     let entry = keyring::Entry::new(CREDENTIAL_SERVICE, ACCOUNT)
         .map_err(|_| "Desktop credential storage is unavailable".to_string())?;
-    if credentials.api_key.is_empty() {
-        return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("Could not clear AI provider credentials".into()),
-        };
-    }
     entry
         .set_password(&content)
         .map_err(|_| "Could not save AI provider credentials".to_string())
