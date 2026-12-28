@@ -132,6 +132,7 @@ pub enum ViewId {
     Macro,
     Econ,
     Research,
+    Community,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +214,7 @@ impl ViewId {
             Self::Macro => "MACRO DESK",
             Self::Econ => "ECON",
             Self::Research => "RESEARCH",
+            Self::Community => "COMMUNITY",
         }
     }
 
@@ -228,6 +230,7 @@ impl ViewId {
             Self::Macro => "MACRO",
             Self::Econ => "ECON",
             Self::Research => "RESEARCH",
+            Self::Community => "COMM",
         }
     }
 
@@ -417,6 +420,7 @@ pub fn parse_command(raw: &str) -> CommandAction {
         }
         "SET" | "SETTINGS" | "CONFIG" | "PREF" | "F9" => CommandAction::Navigate(ViewId::Settings),
         "RESEARCH" => CommandAction::Navigate(ViewId::Research),
+        "COMMUNITY" | "COMM" => CommandAction::Navigate(ViewId::Community),
         "DOM" | "LADDER" => CommandAction::OpenAlphaTool("dom".to_string()),
         "JOURNAL" | "JRNL" => CommandAction::OpenAlphaTool("journal".to_string()),
         "PAPER" | "POSITIONS" => CommandAction::OpenAlphaTool("paper".to_string()),
@@ -1095,12 +1099,13 @@ pub fn render_command_bar(
 
     Frame::NONE
         .fill(theme.bar_2())
-        .inner_margin(Margin::symmetric(10, 5))
+        .stroke(Stroke::NONE)
+        .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
 
-                // Brand mark + ORCA ENTERPRISE matching TopBar.tsx:30-38,174-179
+                // Brand mark + ORCA ENTERPRISE
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     render_brand_mark(ui, theme);
@@ -1115,54 +1120,54 @@ pub fn render_command_bar(
                         ui.label(
                             RichText::new("ENTERPRISE")
                                 .size(15.5)
-                                .color(theme.accent()),
+                                .color(theme.muted()),
                         );
                     });
                 });
 
-                // Flush [SYMBOL | input | GO] command bar matching .cmd in globals.css:150-154
+                // Rounded command bar following TradingView surface/border system
                 let hint = cmd_hint.unwrap_or("SYMBOL · CTRL+K · HELP");
                 let cmd_frame = Frame::NONE
                     .fill(theme.panel())
                     .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(3))
+                    .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::ZERO);
 
                 cmd_frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let sec_label = if active_symbol.is_empty() {
-                            "—"
+                            "--"
                         } else {
                             active_symbol
                         };
                         Frame::NONE
                             .fill(theme.bar())
                             .corner_radius(CornerRadius {
-                                nw: 2,
-                                sw: 2,
+                                nw: 7,
+                                sw: 7,
                                 ne: 0,
                                 se: 0,
                             })
-                            .inner_margin(Margin::symmetric(8, 4))
+                            .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(sec_label)
                                         .size(12.0)
                                         .strong()
                                         .monospace()
-                                        .color(theme.accent()),
+                                        .color(theme.text()),
                                 );
                             });
 
                         let (sep_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(1.0, 22.0), Sense::hover());
+                            ui.allocate_exact_size(egui::vec2(1.0, 24.0), Sense::hover());
                         ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.line());
 
-                        let right_reserve = if auth.is_some() { 300.0 } else { 210.0 };
+                        let right_reserve = if auth.is_some() { 306.0 } else { 216.0 };
                         let edit_width = (ui.available_width() - right_reserve).max(120.0);
                         let response = Frame::NONE
-                            .inner_margin(Margin::symmetric(8, 2))
+                            .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {
                                 ui.add(
                                     TextEdit::singleline(cmd_input)
@@ -1184,20 +1189,21 @@ pub fn render_command_bar(
                             RichText::new("GO")
                                 .size(11.5)
                                 .strong()
-                                .monospace()
-                                .color(theme.on_accent()),
+                                .color(theme.primary_btn_fg()),
                         )
-                        .fill(theme.accent())
+                        .fill(theme.primary_btn_bg())
                         .stroke(Stroke::NONE)
-                        .min_size(egui::vec2(38.0, 24.0))
+                        .min_size(egui::vec2(42.0, 26.0))
                         .corner_radius(CornerRadius {
                             nw: 0,
                             sw: 0,
-                            ne: 2,
-                            se: 2,
+                            ne: 7,
+                            se: 7,
                         });
 
-                        if ui.add(go_btn).clicked() || submitted_enter {
+                        if ui.add(go_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                            || submitted_enter
+                        {
                             let submitted = std::mem::take(cmd_input);
                             if !submitted.trim().is_empty() {
                                 action = Some(TopBarAction::SubmitCommand(submitted));
@@ -1227,10 +1233,10 @@ pub fn render_command_bar(
                             .to_ascii_uppercase()
                             .to_string();
                         let resp = Frame::NONE
-                            .fill(theme.bar())
-                            .stroke(Stroke::new(1.0, theme.accent_dim()))
-                            .corner_radius(CornerRadius::same(3))
-                            .inner_margin(Margin::symmetric(6, 3))
+                            .fill(theme.panel())
+                            .stroke(Stroke::new(1.0, theme.line()))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1248,21 +1254,21 @@ pub fn render_command_bar(
                                         ui.painter().circle_stroke(
                                             badge_rect.center(),
                                             9.0,
-                                            Stroke::new(1.0, theme.accent_dim()),
+                                            Stroke::new(1.0, theme.line()),
                                         );
                                     } else {
                                         ui.painter().circle(
                                             badge_rect.center(),
                                             9.0,
                                             theme.sel(),
-                                            Stroke::new(1.0, theme.accent_dim()),
+                                            Stroke::new(1.0, theme.line()),
                                         );
                                         ui.painter().text(
                                             badge_rect.center(),
                                             egui::Align2::CENTER_CENTER,
                                             &initial,
                                             egui::FontId::monospace(10.5),
-                                            theme.accent(),
+                                            theme.text(),
                                         );
                                     }
                                     ui.label(
@@ -1274,7 +1280,8 @@ pub fn render_command_bar(
                                 });
                             })
                             .response
-                            .interact(Sense::click());
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() {
                             action = Some(TopBarAction::OpenAuth);
                         }
@@ -1283,12 +1290,12 @@ pub fn render_command_bar(
                             RichText::new("LOGIN")
                                 .size(11.0)
                                 .strong()
-                                .color(theme.on_accent()),
+                                .color(theme.primary_btn_fg()),
                         )
-                        .fill(theme.accent())
-                        .stroke(Stroke::new(1.0, theme.accent()))
-                        .corner_radius(CornerRadius::same(3));
-                        if ui.add(login_btn).clicked() {
+                        .fill(theme.primary_btn_bg())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8));
+                        if ui.add(login_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             action = Some(TopBarAction::OpenAuth);
                         }
                     }
@@ -1298,11 +1305,11 @@ pub fn render_command_bar(
                             .size(11.0)
                             .color(theme.text_2()),
                     )
-                    .fill(theme.bar())
+                    .fill(theme.panel())
                     .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(3));
+                    .corner_radius(CornerRadius::same(8));
 
-                    if ui.add(sym_btn).clicked() {
+                    if ui.add(sym_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         action = Some(TopBarAction::OpenUniverse);
                     }
 
@@ -1313,12 +1320,13 @@ pub fn render_command_bar(
                             .monospace()
                             .color(theme.accent()),
                     )
-                    .fill(theme.bar())
+                    .fill(theme.panel())
                     .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(3));
+                    .corner_radius(CornerRadius::same(8));
 
                     if ui
                         .add(cmd_btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Command Palette (Ctrl+Shift+P)")
                         .clicked()
                     {
@@ -1327,6 +1335,10 @@ pub fn render_command_bar(
                 });
             });
         });
+
+    let divider_rect = ui.available_rect_before_wrap();
+    let line_rect = Rect::from_min_size(divider_rect.min, egui::vec2(divider_rect.width(), 1.0));
+    ui.painter().rect_filled(line_rect, CornerRadius::ZERO, theme.line());
 
     action
 }
@@ -1348,11 +1360,11 @@ pub fn render_fkeys(
 ) -> Option<FKeysAction> {
     let mut selected = None;
     Frame::NONE
-        .fill(theme.bg())
-        .inner_margin(Margin::symmetric(10, 3))
+        .fill(theme.bar_2())
+        .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let width = ui.available_width();
                 let compact = width < 1020.;
                 let keys_only = width < 775.;
@@ -1374,20 +1386,24 @@ pub fn render_fkeys(
                         entry.label
                     };
                     let key_bg = if is_active {
-                        theme.on_accent()
+                        theme.primary_btn_fg()
                     } else {
-                        theme.panel()
+                        theme.bar()
                     };
-                    let key_fg = theme.accent();
+                    let key_fg = if is_active {
+                        theme.primary_btn_bg()
+                    } else {
+                        theme.muted()
+                    };
                     let label_fg = if is_active {
-                        theme.on_accent()
+                        theme.primary_btn_fg()
                     } else {
                         theme.text_2()
                     };
 
                     let key_galley = ui.painter().layout_no_wrap(
                         entry.fkey.to_string(),
-                        egui::FontId::monospace(10.5),
+                        egui::FontId::monospace(10.0),
                         key_fg,
                     );
                     let lbl_galley = ui.painter().layout_no_wrap(
@@ -1402,25 +1418,25 @@ pub fn render_fkeys(
                         } else {
                             lbl_galley.size().x + if compact { 14. } else { 20. }
                         };
-                    let total_h = 20.0;
+                    let total_h = 22.0;
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(total_w, total_h), Sense::click());
 
                     let bg = if is_active {
-                        theme.accent()
+                        theme.primary_btn_bg()
                     } else if resp.hovered() {
-                        theme.line_2()
+                        theme.sel()
                     } else {
-                        theme.bar()
+                        Color32::TRANSPARENT
                     };
                     let painter = ui.painter();
-                    painter.rect_filled(rect, CornerRadius::ZERO, bg);
+                    painter.rect_filled(rect, CornerRadius::same(6), bg);
 
                     let key_rect = Rect::from_min_size(
-                        Pos2::new(rect.left() + 4.0, rect.top() + 2.0),
-                        egui::vec2(key_box_w, rect.height() - 4.0),
+                        Pos2::new(rect.left() + 4.0, rect.top() + 3.0),
+                        egui::vec2(key_box_w, rect.height() - 6.0),
                     );
-                    painter.rect_filled(key_rect, CornerRadius::ZERO, key_bg);
+                    painter.rect_filled(key_rect, CornerRadius::same(4), key_bg);
                     painter.galley(
                         Pos2::new(
                             key_rect.center().x - key_galley.size().x * 0.5,
@@ -1439,8 +1455,9 @@ pub fn render_fkeys(
                     );
 
                     if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!(
-                            "{} ({}) · Command: {}",
+                            "{} ({}) | Command: {}",
                             entry.label,
                             entry.fkey,
                             entry.id.command()
@@ -1460,8 +1477,45 @@ pub fn render_fkeys(
                 {
                     return;
                 }
+                let show_community_btn = ui.available_width()
+                    >= if research_enabled { 232. } else { 164. };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
+                    if show_community_btn {
+                        let comm_active = active_view == ViewId::Community;
+                        let comm_btn = egui::Button::new(
+                            RichText::new("COMMUNITY")
+                                .size(10.5)
+                                .strong()
+                                .color(if comm_active {
+                                    theme.primary_btn_fg()
+                                } else {
+                                    theme.text_2()
+                                }),
+                        )
+                        .fill(if comm_active {
+                            theme.primary_btn_bg()
+                        } else {
+                            theme.panel()
+                        })
+                        .corner_radius(CornerRadius::same(12))
+                        .min_size(egui::vec2(0.0, 22.0))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if comm_active {
+                                theme.primary_btn_bg()
+                            } else {
+                                theme.line()
+                            },
+                        ));
+                        if ui
+                            .add(comm_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            selected = Some(FKeysAction::SelectView(ViewId::Community));
+                        }
+                    }
                     if signed_in {
                         if research_enabled {
                             let active = active_view == ViewId::Research;
@@ -1470,19 +1524,31 @@ pub fn render_fkeys(
                                     .size(10.5)
                                     .strong()
                                     .color(if active {
-                                        theme.on_accent()
+                                        theme.primary_btn_fg()
                                     } else {
-                                        theme.accent()
+                                        theme.text_2()
                                     }),
                             )
                             .fill(if active {
-                                theme.accent()
+                                theme.primary_btn_bg()
                             } else {
                                 theme.panel()
                             })
-                            .corner_radius(CornerRadius::same(2))
-                            .stroke(Stroke::new(1.0, theme.line()));
-                            if ui.add(btn).clicked() {
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(egui::vec2(0.0, 22.0))
+                            .stroke(Stroke::new(
+                                1.0,
+                                if active {
+                                    theme.primary_btn_bg()
+                                } else {
+                                    theme.line()
+                                },
+                            ));
+                            if ui
+                                .add(btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 selected = Some(FKeysAction::SelectView(ViewId::Research));
                             }
                         }
@@ -1492,22 +1558,30 @@ pub fn render_fkeys(
                                 RichText::new("INSPECTOR")
                                     .size(10.5)
                                     .strong()
-                                    .monospace()
                                     .color(if inspector_open {
-                                        theme.on_accent()
+                                        theme.primary_btn_fg()
                                     } else {
                                         theme.text_2()
                                     }),
                             )
                             .fill(if inspector_open {
-                                theme.accent()
+                                theme.primary_btn_bg()
                             } else {
                                 theme.panel()
                             })
-                            .corner_radius(CornerRadius::same(2))
-                            .stroke(Stroke::new(1.0, theme.line()));
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(egui::vec2(0.0, 22.0))
+                            .stroke(Stroke::new(
+                                1.0,
+                                if inspector_open {
+                                    theme.primary_btn_bg()
+                                } else {
+                                    theme.line()
+                                },
+                            ));
                             if ui
                                 .add(insp_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Toggle Instrument Inspector drawer")
                                 .clicked()
                             {
@@ -1529,8 +1603,8 @@ pub fn render_fkeys(
                             Frame::NONE
                                 .fill(theme.panel())
                                 .stroke(Stroke::new(1.0, theme.line()))
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(Margin::symmetric(6, 2))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 5.0;

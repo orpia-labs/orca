@@ -442,6 +442,7 @@ impl OrcaApp {
                     Err(err) => self.set_cmd_hint(err),
                 }
             }
+            AlphaAction::ShareToCommunity => self.open_community_with_chart_snapshot(ctx),
             AlphaAction::Fullscreen => {
                 let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));

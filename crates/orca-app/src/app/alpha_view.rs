@@ -21,6 +21,7 @@ impl OrcaApp {
                     self.set_cmd_hint(format!("Could not restore drawings: {err}"));
                 }
             }
+            self.fetch_remote_alpha_drawings(&self.active_symbol);
         }
         self.sync_alpha_chart_overlays();
         if !cfg!(test)
@@ -623,6 +624,7 @@ impl OrcaApp {
                                 if let Some(flag) = self.alpha_ai.cancel_flag.take() {
                                     flag.store(true, Ordering::SeqCst);
                                 }
+                                self.alpha_ai.active_run_id = self.alpha_ai.active_run_id.wrapping_add(1);
                                 self.alpha_ai.is_busy = false;
                                 self.alpha_ai.status_line = None;
                             }
@@ -630,12 +632,16 @@ impl OrcaApp {
                             AiAgentPanelAction::SelectThread(id) => self.request_ai_threads(Some(id), false, None),
                             AiAgentPanelAction::DeleteThread(id) => self.request_ai_threads(None, false, Some(id)),
                             AiAgentPanelAction::AttachChartSnapshot => self.attach_current_ai_chart(ui.ctx()),
-                            AiAgentPanelAction::AttachImagePath(path) => self.attach_ai_image(path, None),
+                            AiAgentPanelAction::AttachImagePath(path) => self.attach_ai_image(path),
                             AiAgentPanelAction::RemovePendingAttachment(id) => {
                                 self.alpha_ai.pending_attachments.retain(|item| item.dto.media_id != id);
                                 self.alpha_ai.media_textures.remove(&id);
                             }
-                            AiAgentPanelAction::OpenImageLightbox(id) => self.alpha_ai.image_lightbox = Some(id),
+                            AiAgentPanelAction::OpenImageLightbox(id) => {
+                                self.alpha_ai.media_requested.remove(&id);
+                                self.request_ai_media(id.clone());
+                                self.alpha_ai.image_lightbox = Some(id);
+                            }
                             AiAgentPanelAction::CloseImageLightbox => self.alpha_ai.image_lightbox = None,
                             AiAgentPanelAction::ClearAiDrawings => {
                                 let primary_removed = self.chart_panel.clear_ai_drawings();

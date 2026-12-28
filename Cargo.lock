@@ -3494,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "orca-app"
-version = "3.4.7"
+version = "3.5.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -3515,9 +3515,10 @@ dependencies = [
 
 [[package]]
 name = "orca-core"
-version = "3.4.7"
+version = "3.5.0"
 dependencies = [
  "aws-lc-rs",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "directories",
@@ -3527,7 +3528,6 @@ dependencies = [
  "open",
  "orca-econ",
  "orca-sync-protocol",
- "orca-sync-server",
  "pia-sdk",
  "reqwest 0.12.28",
  "rusqlite",
@@ -3564,6 +3564,7 @@ dependencies = [
 [[package]]
 name = "orca-sync-protocol"
 version = "0.1.0"
+source = "git+https://github.com/orpia-labs/orca-sync-protocol.git?rev=841732cafd6df76d74bb8939460d13e0de5cc96a#841732cafd6df76d74bb8939460d13e0de5cc96a"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3572,28 +3573,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "orca-sync-server"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "axum",
- "chrono",
- "futures-util",
- "hex",
- "orca-sync-protocol",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "uuid",
  "zeroize",
 ]
 

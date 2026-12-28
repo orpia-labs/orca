@@ -26,13 +26,13 @@ open = { workspace = true }
 pia-sdk = { workspace = true }
 tradingview-rs = { workspace = true }
 orca-econ = { path = "../orca-econ" }
-orca-sync-protocol = { path = "../orca-sync-protocol" }
+orca-sync-protocol = { git = "https://github.com/orpia-labs/orca-sync-protocol.git", rev = "841732cafd6df76d74bb8939460d13e0de5cc96a" }
 zeroize = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]
-orca-sync-server = { path = "../orca-sync-server" }
+axum = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

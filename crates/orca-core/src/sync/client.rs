@@ -25,6 +25,19 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type SyncWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartDrawingsSyncDto {
+    #[serde(default)]
+    pub exists: bool,
+    pub symbol: String,
+    pub drawings_json: Option<serde_json::Value>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub version: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncClientError {
     Unauthorized(String),
@@ -200,6 +213,10 @@ impl SyncHttpClient {
         &self.device_id
     }
 
+    pub(crate) fn with_base_url(&self, base_url: &str) -> Result<Self, String> {
+        Self::new(base_url, self.bearer_token.as_str(), &self.device_id)
+    }
+
     pub fn ws_url(&self) -> Result<String, SyncClientError> {
         let mut ws = self.base_parsed.clone();
         let ws_scheme = match ws.scheme() {
@@ -212,10 +229,11 @@ impl SyncHttpClient {
                 });
             }
         };
-        ws.set_scheme(ws_scheme).map_err(|_| SyncClientError::BadRequest {
-            code: "invalid_url".to_string(),
-            message: "Failed to construct WebSocket URL".to_string(),
-        })?;
+        ws.set_scheme(ws_scheme)
+            .map_err(|_| SyncClientError::BadRequest {
+                code: "invalid_url".to_string(),
+                message: "Failed to construct WebSocket URL".to_string(),
+            })?;
         {
             let mut segs = ws
                 .path_segments_mut()
@@ -238,18 +256,16 @@ impl SyncHttpClient {
             .into_client_request()
             .map_err(|e| SyncClientError::Network(self.redact(&e.to_string())))?;
         let auth_value = Zeroizing::new(format!("Bearer {}", self.bearer_token.as_str()));
-        let auth_header = HeaderValue::from_str(&auth_value).map_err(|_| {
-            SyncClientError::BadRequest {
+        let auth_header =
+            HeaderValue::from_str(&auth_value).map_err(|_| SyncClientError::BadRequest {
                 code: "invalid_header".to_string(),
                 message: "Invalid authorization header".to_string(),
-            }
-        })?;
-        let device_header = HeaderValue::from_str(&self.device_id).map_err(|_| {
-            SyncClientError::BadRequest {
+            })?;
+        let device_header =
+            HeaderValue::from_str(&self.device_id).map_err(|_| SyncClientError::BadRequest {
                 code: "invalid_header".to_string(),
                 message: "Invalid device ID header".to_string(),
-            }
-        })?;
+            })?;
         req.headers_mut().insert(AUTHORIZATION, auth_header);
         req.headers_mut().insert(HEADER_DEVICE_ID, device_header);
 
@@ -341,6 +357,42 @@ impl SyncHttpClient {
         let resp = self
             .with_auth(self.http.put(url))
             .json(req)
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_err(e))?;
+        self.decode_json(resp).await
+    }
+
+    pub async fn get_chart_drawings(
+        &self,
+        symbol: &str,
+    ) -> Result<ChartDrawingsSyncDto, SyncClientError> {
+        let clean = symbol.trim().to_ascii_uppercase();
+        let url = self.endpoint(&["api", "v1", "sync", "drawings", &clean])?;
+        let resp = self
+            .with_auth(self.http.get(url))
+            .send()
+            .await
+            .map_err(|e| self.map_reqwest_err(e))?;
+        self.decode_json(resp).await
+    }
+
+    pub async fn put_chart_drawings(
+        &self,
+        symbol: &str,
+        drawings_json: &serde_json::Value,
+        updated_at_ms: i64,
+    ) -> Result<ChartDrawingsSyncDto, SyncClientError> {
+        let clean = symbol.trim().to_ascii_uppercase();
+        let url = self.endpoint(&["api", "v1", "sync", "drawings", &clean])?;
+        let body = serde_json::json!({
+            "drawingsJson": drawings_json,
+            "updatedAtMs": updated_at_ms,
+            "originDeviceId": self.device_id,
+        });
+        let resp = self
+            .with_auth(self.http.put(url))
+            .json(&body)
             .send()
             .await
             .map_err(|e| self.map_reqwest_err(e))?;
@@ -477,7 +529,9 @@ impl SyncHttpClient {
             if len > MAX_MEDIA_BYTES as u64 {
                 return Err(SyncClientError::BadRequest {
                     code: "payload_too_large".to_string(),
-                    message: format!("Downloaded media exceeds maximum size of {MAX_MEDIA_BYTES} bytes"),
+                    message: format!(
+                        "Downloaded media exceeds maximum size of {MAX_MEDIA_BYTES} bytes"
+                    ),
                 });
             }
         }
@@ -486,7 +540,9 @@ impl SyncHttpClient {
             if out.len().saturating_add(chunk.len()) > MAX_MEDIA_BYTES {
                 return Err(SyncClientError::BadRequest {
                     code: "payload_too_large".to_string(),
-                    message: format!("Downloaded media exceeds maximum size of {MAX_MEDIA_BYTES} bytes"),
+                    message: format!(
+                        "Downloaded media exceeds maximum size of {MAX_MEDIA_BYTES} bytes"
+                    ),
                 });
             }
             out.extend_from_slice(&chunk);
@@ -512,13 +568,13 @@ impl SyncHttpClient {
     }
 
     fn resolve_media_url(&self, raw: &str) -> Result<Url, SyncClientError> {
-        let resolved = self
-            .base_parsed
-            .join(raw.trim())
-            .map_err(|_| SyncClientError::BadRequest {
-                code: "invalid_media_url".to_string(),
-                message: "Invalid signed media URL".to_string(),
-            })?;
+        let resolved =
+            self.base_parsed
+                .join(raw.trim())
+                .map_err(|_| SyncClientError::BadRequest {
+                    code: "invalid_media_url".to_string(),
+                    message: "Invalid signed media URL".to_string(),
+                })?;
         if !matches!(resolved.scheme(), "http" | "https") {
             return Err(SyncClientError::BadRequest {
                 code: "invalid_media_url".to_string(),

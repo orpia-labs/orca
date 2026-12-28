@@ -214,7 +214,7 @@ struct MediaUploadOutboxPayload {
 struct SettingOutboxWrapper {
     value_json: String,
     #[serde(default)]
-    updated_at_ms: i64,
+    updated_at_ms: Option<i64>,
     #[serde(default)]
     origin_device_id: String,
 }
@@ -238,6 +238,7 @@ struct ActiveSession {
     epoch: u64,
     account_scope: String,
     client: SyncHttpClient,
+    fallback_base_url: String,
     device_id: String,
     server_user_id: Option<String>,
     cancel_tx: watch::Sender<bool>,
@@ -457,6 +458,7 @@ impl SyncService {
                 epoch,
                 account_scope: scope.clone(),
                 client: client.clone(),
+                fallback_base_url: fallback_url.to_string(),
                 device_id: meta.device_id.clone(),
                 server_user_id: meta.server_user_id.clone(),
                 cancel_tx,
@@ -464,11 +466,28 @@ impl SyncService {
                 worker_handle: None,
                 ws_handle: None,
             });
-            let projected = self
-                .inner
-                .db
-                .apply_account_settings_projection(&scope)
-                .is_ok();
+            let use_local_fallback = meta.server_user_id.is_none()
+                && !self
+                    .inner
+                    .db
+                    .has_other_account_state(&scope)
+                    .unwrap_or(true)
+                && !self
+                    .inner
+                    .db
+                    .has_synced_account_state(&scope)
+                    .unwrap_or(true);
+            let projected = if use_local_fallback {
+                self.inner
+                    .db
+                    .apply_account_settings_projection_with_local_fallback(&scope)
+                    .is_ok()
+            } else {
+                self.inner
+                    .db
+                    .apply_account_settings_projection(&scope)
+                    .is_ok()
+            };
             let status_ev = st.status.clone();
             let vault_ev = st.vault_state.clone();
             (handles, epoch, status_ev, vault_ev, projected)
@@ -622,7 +641,8 @@ impl SyncService {
         }
     }
 
-    /// Persists or clears a per-account sync server URL override in `sync_meta`.
+    /// Persists or clears a per-account sync server URL override in `sync_meta` and reconnects
+    /// the active session when its resolved URL changes.
     pub fn set_sync_base_url(&self, account_scope: &str, url: Option<String>) {
         let normalized = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
@@ -646,25 +666,167 @@ impl SyncService {
             return;
         }
 
-        let maybe_status = {
-            let mut st = self.inner.lock_state();
-            if st
-                .active
+        let Some((current_client, fallback_base_url, device_id)) = ({
+            let st = self.inner.lock_state();
+            st.active
                 .as_ref()
-                .is_some_and(|a| a.account_scope == account_scope)
-            {
-                if let Some(new_url) = normalized {
-                    st.status.sync_base_url = new_url;
+                .filter(|a| a.account_scope == account_scope)
+                .map(|a| {
+                    (
+                        a.client.clone(),
+                        a.fallback_base_url.clone(),
+                        a.device_id.clone(),
+                    )
+                })
+        }) else {
+            return;
+        };
+
+        let next_sync_base_url =
+            resolve_sync_base_url(&self.inner.db, account_scope, &fallback_base_url);
+        if next_sync_base_url == current_client.base_url() {
+            let maybe_status = {
+                let mut st = self.inner.lock_state();
+                if st
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.account_scope == account_scope)
+                {
+                    st.status.sync_base_url = next_sync_base_url;
+                    Some(st.status.clone())
+                } else {
+                    None
                 }
-                Some(st.status.clone())
-            } else {
-                None
+            };
+            if let Some(status_ev) = maybe_status {
+                self.inner
+                    .events
+                    .emit(CoreEvent::SyncStatusChanged(status_ev));
+            }
+            return;
+        }
+
+        let new_client = match current_client.with_base_url(&next_sync_base_url) {
+            Ok(c) => c,
+            Err(err) => {
+                self.inner.set_status_error(next_sync_base_url, err);
+                return;
             }
         };
-        if let Some(status_ev) = maybe_status {
-            self.inner
-                .events
-                .emit(CoreEvent::SyncStatusChanged(status_ev));
+
+        let pending_outbox = self
+            .inner
+            .db
+            .count_pending_outbox(account_scope)
+            .unwrap_or(0)
+            .max(0) as usize;
+
+        let (cancel_tx, cancel_rx_worker) = watch::channel(false);
+        let cancel_rx_ws = cancel_tx.subscribe();
+        let wake = Arc::new(Notify::new());
+
+        let swap = {
+            let _commit = self.inner.lock_commit();
+            let mut st = self.inner.lock_state();
+            let Some(active_scope) = st.active.as_ref().map(|a| a.account_scope.as_str()) else {
+                return;
+            };
+            if active_scope != account_scope {
+                return;
+            }
+            if let Err(err) = self
+                .inner
+                .db
+                .reset_sync_cursor_for_base_url_change(account_scope)
+            {
+                drop(st);
+                drop(_commit);
+                self.inner.set_status_error(next_sync_base_url, err);
+                return;
+            }
+            // Increment session_epoch without bumping vault_epoch so run_bootstrap reconciles
+            // the remote vault using the preserved in-memory vault_dek.
+            st.session_epoch = st.session_epoch.wrapping_add(1);
+            let epoch = st.session_epoch;
+            let old_handles = if let Some(mut old) = st.active.take() {
+                let _ = old.cancel_tx.send(true);
+                old.wake.notify_waiters();
+                (old.worker_handle.take(), old.ws_handle.take())
+            } else {
+                (None, None)
+            };
+            st.status = SyncStatusSnapshot {
+                state: SyncConnectionState::Syncing,
+                pending_outbox,
+                last_synced_at_ms: None,
+                last_error: None,
+                sync_base_url: next_sync_base_url.clone(),
+            };
+            st.active = Some(ActiveSession {
+                epoch,
+                account_scope: account_scope.to_string(),
+                client: new_client.clone(),
+                fallback_base_url,
+                device_id: device_id.clone(),
+                server_user_id: None,
+                cancel_tx,
+                wake: Arc::clone(&wake),
+                worker_handle: None,
+                ws_handle: None,
+            });
+            (old_handles, epoch, st.status.clone())
+        };
+
+        let (old_handles, epoch, status_ev) = swap;
+        self.inner
+            .events
+            .emit(CoreEvent::SyncStatusChanged(status_ev));
+
+        if let Some(w) = old_handles.0 {
+            w.abort();
+        }
+        if let Some(s) = old_handles.1 {
+            s.abort();
+        }
+
+        let inner_worker = Arc::clone(&self.inner);
+        let scope_worker = account_scope.to_string();
+        let client_worker = new_client.clone();
+        let device_worker = device_id.clone();
+        let wake_worker = Arc::clone(&wake);
+        let worker_handle = self.inner.runtime_handle.spawn(async move {
+            run_worker_loop(
+                inner_worker,
+                epoch,
+                scope_worker,
+                client_worker,
+                device_worker,
+                wake_worker,
+                cancel_rx_worker,
+            )
+            .await;
+        });
+
+        let inner_ws = Arc::clone(&self.inner);
+        let client_ws = new_client;
+        let device_ws = device_id;
+        let wake_ws = wake;
+        let ws_handle = self.inner.runtime_handle.spawn(async move {
+            run_ws_loop(inner_ws, epoch, client_ws, device_ws, wake_ws, cancel_rx_ws).await;
+        });
+
+        let mut st = self.inner.lock_state();
+        if st.session_epoch == epoch {
+            if let Some(active) = st.active.as_mut() {
+                active.worker_handle = Some(worker_handle);
+                active.ws_handle = Some(ws_handle);
+            } else {
+                worker_handle.abort();
+                ws_handle.abort();
+            }
+        } else {
+            worker_handle.abort();
+            ws_handle.abort();
         }
     }
 
@@ -742,7 +904,8 @@ impl SyncService {
     /// Saves an AI thread locally and enqueues an outbox upsert when signed into an account.
     pub fn save_local_thread_and_enqueue(&self, thread: &StoredAiThread) {
         if let Err(err) = self.try_save_local_thread_and_enqueue(thread) {
-            self.inner.set_status_error(self.status().sync_base_url, err);
+            self.inner
+                .set_status_error(self.status().sync_base_url, err);
         }
     }
 
@@ -836,11 +999,16 @@ impl SyncService {
     /// Soft-deletes an AI thread locally and enqueues a tombstone upsert for sync.
     pub fn delete_local_thread_and_enqueue(&self, account_scope: &str, thread_id: &str) {
         if let Err(err) = self.try_delete_local_thread_and_enqueue(account_scope, thread_id) {
-            self.inner.set_status_error(self.status().sync_base_url, err);
+            self.inner
+                .set_status_error(self.status().sync_base_url, err);
         }
     }
 
-    pub fn try_delete_local_thread_and_enqueue(&self, account_scope: &str, thread_id: &str) -> Result<(), String> {
+    pub fn try_delete_local_thread_and_enqueue(
+        &self,
+        account_scope: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
         (|| -> Result<(), String> {
             let ts = now_ms();
             let device_id = if account_scope == "local" {
@@ -946,7 +1114,8 @@ impl SyncService {
         media: Vec<(StoredAiAttachment, Vec<u8>)>,
     ) {
         if let Err(err) = self.try_save_local_message_with_media_and_enqueue(msg, media) {
-            self.inner.set_status_error(self.status().sync_base_url, err);
+            self.inner
+                .set_status_error(self.status().sync_base_url, err);
         }
     }
 
@@ -984,7 +1153,10 @@ impl SyncService {
                 let canonical_id = parsed_uuid.hyphenated().to_string();
                 let normalized = normalize_image_bytes(&raw_bytes)?;
                 let cached_path = save_normalized_media_to_cache(
-                    &self.inner.media_cache_dir,
+                    &self
+                        .inner
+                        .media_cache_dir
+                        .join(sha256_hex(msg.account_scope.as_bytes())),
                     &canonical_id,
                     &normalized,
                 )?;
@@ -1277,7 +1449,10 @@ impl SyncService {
             sha256: actual_sha.clone(),
         };
         let path = save_normalized_media_to_cache(
-            &self.inner.media_cache_dir,
+            &self
+                .inner
+                .media_cache_dir
+                .join(sha256_hex(account_scope.as_bytes())),
             &canonical_id,
             &normalized,
         )?;
@@ -2513,6 +2688,60 @@ async fn run_ws_loop(
     }
 }
 
+fn seed_missing_cloud_settings(
+    db: &Database,
+    account_scope: &str,
+    cloud: &[UpsertSettingResponse],
+) -> Result<(), SyncClientError> {
+    let meta = db
+        .get_or_create_sync_meta(account_scope)
+        .map_err(SyncClientError::Server)?;
+    for key in orca_sync_protocol::SETTINGS_ALLOWLIST {
+        if cloud.iter().any(|setting| setting.key == key) {
+            continue;
+        }
+        let local = db
+            .get_sync_kv("local", key)
+            .map_err(SyncClientError::Server)?;
+        let Some(local) = local else {
+            continue;
+        };
+        let value = if key == AI_CONFIG_KEY {
+            match sanitize_ai_config_for_sync(&local.value_json) {
+                Ok(value) => value,
+                Err(_) => continue,
+            }
+        } else {
+            local.value_json
+        };
+        if validate_setting_payload(key, &value).is_err() {
+            continue;
+        }
+        // A seed must lose to any cloud edit made after the bootstrap snapshot.
+        let payload = serde_json::json!({
+            "key": key, "valueJson": value, "updatedAtMs": 0, "originDeviceId": meta.device_id,
+        })
+        .to_string();
+        db.with_conn(|conn| {
+            let tx = conn.transaction().map_err(|e| format!("failed to start settings seed: {e}"))?;
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO sync_kv_state (account_scope, key, value_json, updated_at_ms)
+                 VALUES (?1, ?2, ?3, 0)",
+                params![account_scope, key, value],
+            ).map_err(|e| format!("failed to seed setting: {e}"))?;
+            if inserted != 0 {
+                tx.execute(
+                    "INSERT INTO sync_outbox (account_scope, entity_type, entity_id, op, payload_json, created_at_ms)
+                     VALUES (?1, 'setting', ?2, 'upsert', ?3, ?4)",
+                    params![account_scope, key, payload, now_ms()],
+                ).map_err(|e| format!("failed to queue settings seed: {e}"))?;
+            }
+            tx.commit().map_err(|e| format!("failed to commit settings seed: {e}"))
+        }).map_err(SyncClientError::Server)?;
+    }
+    Ok(())
+}
+
 async fn run_bootstrap(
     inner: &Arc<SyncInner>,
     epoch: u64,
@@ -2542,6 +2771,21 @@ async fn run_bootstrap(
             return Ok(());
         }
 
+        let first_bootstrap = inner
+            .db
+            .get_or_create_sync_meta(account_scope)
+            .map_err(SyncClientError::Server)?
+            .server_user_id
+            .is_none();
+        let can_seed_from_local = first_bootstrap
+            && !inner
+                .db
+                .has_other_account_state(account_scope)
+                .map_err(SyncClientError::Server)?
+            && !inner
+                .db
+                .has_synced_account_state(account_scope)
+                .map_err(SyncClientError::Server)?;
         for setting in &resp.settings {
             if validate_setting_payload(&setting.key, &setting.value_json).is_err() {
                 continue;
@@ -2555,23 +2799,39 @@ async fn run_bootstrap(
                 server_version: setting.version as i64,
                 server_seq: setting.server_seq as i64,
             };
-            if inner.db.upsert_sync_kv(&kv).is_ok() {
-                applied_keys.push(setting.key.clone());
-            }
+            inner
+                .db
+                .upsert_sync_kv(&kv)
+                .map_err(SyncClientError::Server)?;
+            applied_keys.push(setting.key.clone());
         }
 
+        if can_seed_from_local {
+            seed_missing_cloud_settings(&inner.db, account_scope, &resp.settings)?;
+        }
+        if first_bootstrap {
+            applied_keys = orca_sync_protocol::SETTINGS_ALLOWLIST
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect();
+        }
         for t in &resp.ai_threads {
-            let _ = inner
+            inner
                 .db
-                .upsert_ai_thread(&thread_dto_to_stored(account_scope, t));
+                .upsert_ai_thread(&thread_dto_to_stored(account_scope, t))
+                .map_err(SyncClientError::Server)?;
         }
         for m in &resp.ai_messages {
-            let _ = inner
+            inner
                 .db
-                .upsert_ai_message(&message_dto_to_stored(account_scope, m));
+                .upsert_ai_message(&message_dto_to_stored(account_scope, m))
+                .map_err(SyncClientError::Server)?;
         }
 
-        let _ = inner.db.apply_account_settings_projection(account_scope);
+        inner
+            .db
+            .apply_account_settings_projection(account_scope)
+            .map_err(SyncClientError::Server)?;
 
         if let Err(err) = inner.db.set_sync_bootstrap_meta(
             account_scope,
@@ -2648,7 +2908,7 @@ async fn run_delta_pull(
 
         let mut max_seq = since_seq;
         for item in resp.changes {
-            max_seq = max_seq.max(item.seq);
+            let seq = item.seq;
             let is_remote = item.origin_device_id != local_device_id;
             apply_change_item(
                 inner,
@@ -2662,7 +2922,9 @@ async fn run_delta_pull(
                 &mut any_settings_written,
                 &mut remote_setting_keys,
                 &mut remote_threads_changed,
-            );
+            )
+            .map_err(SyncClientError::Server)?;
+            max_seq = max_seq.max(seq);
         }
 
         if !resp.has_more {
@@ -2682,7 +2944,10 @@ async fn run_delta_pull(
             return Ok(());
         }
         if any_settings_written {
-            let _ = inner.db.apply_account_settings_projection(account_scope);
+            inner
+                .db
+                .apply_account_settings_projection(account_scope)
+                .map_err(SyncClientError::Server)?;
         }
         if let Err(err) = inner
             .db
@@ -2721,7 +2986,7 @@ fn apply_change_item(
     any_settings_written: &mut bool,
     remote_setting_keys: &mut Vec<String>,
     remote_threads_changed: &mut bool,
-) {
+) -> Result<(), String> {
     match (item.entity_type, item.op, item.data) {
         (SyncEntityType::Vault, SyncOp::Delete, _) => {
             meta.vault_version = 0;
@@ -2754,9 +3019,7 @@ fn apply_change_item(
                 if validate_setting_payload(&s.key, &s.value_json).is_ok() {
                     let should_apply = inner
                         .db
-                        .get_sync_kv(account_scope, &s.key)
-                        .ok()
-                        .flatten()
+                        .get_sync_kv(account_scope, &s.key)?
                         .map(|cur| {
                             s.server_seq as i64 >= cur.server_seq
                                 && s.updated_at_ms >= cur.updated_at_ms
@@ -2771,11 +3034,10 @@ fn apply_change_item(
                             server_version: s.version as i64,
                             server_seq: s.server_seq as i64,
                         };
-                        if inner.db.upsert_sync_kv(&kv).is_ok() {
-                            *any_settings_written = true;
-                            if is_remote {
-                                remote_setting_keys.push(s.key);
-                            }
+                        inner.db.upsert_sync_kv(&kv)?;
+                        *any_settings_written = true;
+                        if is_remote {
+                            remote_setting_keys.push(s.key);
                         }
                     }
                 }
@@ -2783,26 +3045,18 @@ fn apply_change_item(
         }
         (SyncEntityType::AiThread, _, Some(val)) => {
             if let Ok(t) = serde_json::from_value::<AiThreadDto>(val) {
-                if inner
+                inner
                     .db
-                    .upsert_ai_thread(&thread_dto_to_stored(account_scope, &t))
-                    .is_ok()
-                    && is_remote
-                {
-                    *remote_threads_changed = true;
-                }
+                    .upsert_ai_thread(&thread_dto_to_stored(account_scope, &t))?;
+                *remote_threads_changed |= is_remote;
             }
         }
         (SyncEntityType::AiMessage, _, Some(val)) => {
             if let Ok(m) = serde_json::from_value::<AiMessageDto>(val) {
-                if inner
+                inner
                     .db
-                    .upsert_ai_message(&message_dto_to_stored(account_scope, &m))
-                    .is_ok()
-                    && is_remote
-                {
-                    *remote_threads_changed = true;
-                }
+                    .upsert_ai_message(&message_dto_to_stored(account_scope, &m))?;
+                *remote_threads_changed |= is_remote;
             }
         }
         (SyncEntityType::Media, _, Some(val)) => {
@@ -2811,7 +3065,7 @@ fn apply_change_item(
                     .chart_meta
                     .as_ref()
                     .and_then(|c| serde_json::to_string(c).ok());
-                let _ = inner.db.with_conn(|conn| {
+                inner.db.with_conn(|conn| {
                     conn.execute(
                         "INSERT INTO ai_attachments (
                             account_scope, media_id, message_id, mime_type, sha256,
@@ -2840,7 +3094,7 @@ fn apply_change_item(
                     )
                     .map_err(|e| format!("failed to apply media metadata: {e}"))?;
                     Ok(())
-                });
+                })?;
                 if is_remote {
                     *remote_threads_changed = true;
                 }
@@ -2849,6 +3103,7 @@ fn apply_change_item(
         // Pointer-only superseded upsert (`data: None`): tolerate gracefully and advance seq.
         (_, _, None) => {}
     }
+    Ok(())
 }
 
 async fn drain_outbox(
@@ -2948,11 +3203,10 @@ async fn process_outbox_item(
             })?;
             let req = UpsertSettingRequest {
                 value_json: wrapper.value_json,
-                updated_at_ms: if wrapper.updated_at_ms > 0 {
-                    wrapper.updated_at_ms
-                } else {
-                    item.created_at_ms
-                },
+                updated_at_ms: wrapper
+                    .updated_at_ms
+                    .filter(|value| *value >= 0)
+                    .unwrap_or(item.created_at_ms),
                 origin_device_id: if wrapper.origin_device_id.trim().is_empty() {
                     client.device_id().to_string()
                 } else {
@@ -3557,6 +3811,7 @@ mod tests {
                 account_scope: scope.to_owned(),
                 client: SyncHttpClient::new("http://127.0.0.1:1", "fixture-token", "device")
                     .unwrap(),
+                fallback_base_url: "http://127.0.0.1:1".into(),
                 device_id: "device".into(),
                 server_user_id: None,
                 cancel_tx: watch::channel(false).0,

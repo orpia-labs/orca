@@ -188,7 +188,10 @@ impl Database {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
-                    format!("failed to create database directory {}: {e}", parent.display())
+                    format!(
+                        "failed to create database directory {}: {e}",
+                        parent.display()
+                    )
                 })?;
             }
         }
@@ -291,6 +294,13 @@ impl Database {
     }
 
     pub fn load_egui_drawings_json(&self, symbol: &str) -> Result<Option<String>, String> {
+        Ok(self.load_egui_drawings_with_updated_at(symbol)?.map(|(j, _)| j))
+    }
+
+    pub fn load_egui_drawings_with_updated_at(
+        &self,
+        symbol: &str,
+    ) -> Result<Option<(String, i64)>, String> {
         let sym = symbol.trim().to_ascii_uppercase();
         if sym.is_empty() {
             return Ok(None);
@@ -298,10 +308,10 @@ impl Database {
         let id = format!("egui_doc::{sym}");
         let conn = self.lock_conn()?;
         conn.query_row(
-            "SELECT points_json FROM drawings
+            "SELECT points_json, COALESCE(updated_at, 0) FROM drawings
              WHERE id = ?1 AND type = 'egui_charts_doc' AND COALESCE(visible, 1) != 0",
             params![id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|e| format!("failed to load egui drawings for '{sym}': {e}"))
@@ -488,8 +498,11 @@ impl Database {
         let tx = conn
             .transaction()
             .map_err(|e| format!("failed to start save_symbol_indicators tx: {e}"))?;
-        tx.execute("DELETE FROM indicators WHERE UPPER(symbol) = ?1", params![sym])
-            .map_err(|e| format!("failed to clear indicators for '{sym}': {e}"))?;
+        tx.execute(
+            "DELETE FROM indicators WHERE UPPER(symbol) = ?1",
+            params![sym],
+        )
+        .map_err(|e| format!("failed to clear indicators for '{sym}': {e}"))?;
         for item in items {
             tx.execute(
                 "INSERT INTO indicators (
@@ -968,6 +981,23 @@ impl Database {
         Ok(out)
     }
 
+    pub fn ai_attachment_cache_path(
+        &self,
+        account_scope: &str,
+        media_id: &str,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT local_path FROM ai_attachments WHERE account_scope = ?1 AND media_id = ?2",
+                params![account_scope, media_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query cached attachment: {e}"))?;
+        Ok(row.flatten().map(std::path::PathBuf::from))
+    }
+
     pub fn update_ai_attachment_upload_state(
         &self,
         account_scope: &str,
@@ -1087,8 +1117,85 @@ impl Database {
                 })
                 .map_err(|e| format!("failed to query sync_kv_state for projection: {e}"))?;
             for row in rows {
-                let (k, v) =
-                    row.map_err(|e| format!("failed to read projection row: {e}"))?;
+                let (k, v) = row.map_err(|e| format!("failed to read projection row: {e}"))?;
+                values.insert(k, v);
+            }
+        }
+
+        for key in orca_sync_protocol::SETTINGS_ALLOWLIST {
+            if let Some(value_json) = values.get(key) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                    params![key, value_json],
+                )
+                .map_err(|e| format!("failed to project setting '{key}': {e}"))?;
+            } else {
+                tx.execute("DELETE FROM chart_settings WHERE key = ?1", params![key])
+                    .map_err(|e| format!("failed to clear absent setting '{key}': {e}"))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("failed to commit projection tx: {e}"))
+    }
+
+    pub fn has_other_account_state(&self, account_scope: &str) -> Result<bool, String> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_meta WHERE account_scope != 'local' AND account_scope != ?1
+                UNION ALL
+                SELECT 1 FROM sync_kv_state WHERE account_scope != 'local' AND account_scope != ?1
+                UNION ALL
+                SELECT 1 FROM sync_outbox WHERE account_scope != 'local' AND account_scope != ?1
+                UNION ALL
+                SELECT 1 FROM ai_threads WHERE account_scope != 'local' AND account_scope != ?1
+            )",
+            params![account_scope],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("failed to check other account state: {e}"))
+    }
+
+    pub fn has_synced_account_state(&self, account_scope: &str) -> Result<bool, String> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_kv_state WHERE account_scope = ?1 AND server_seq > 0
+                UNION ALL
+                SELECT 1 FROM ai_threads WHERE account_scope = ?1 AND server_seq > 0
+                UNION ALL
+                SELECT 1 FROM ai_messages WHERE account_scope = ?1 AND server_seq > 0
+            )",
+            params![account_scope],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("failed to check synced account state: {e}"))
+    }
+
+    /// Projects `account_scope`'s allowlisted settings over `'local'` fallback values into
+    /// `chart_settings`, leaving non-allowlisted local keys intact.
+    pub fn apply_account_settings_projection_with_local_fallback(
+        &self,
+        account_scope: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start projection tx: {e}"))?;
+
+        let mut values = std::collections::HashMap::new();
+        for scope in ["local", account_scope] {
+            let mut stmt = tx
+                .prepare("SELECT key, value_json FROM sync_kv_state WHERE account_scope = ?1")
+                .map_err(|e| format!("failed to prepare projection select: {e}"))?;
+            let rows = stmt
+                .query_map(params![scope], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| format!("failed to query sync_kv_state for projection: {e}"))?;
+            for row in rows {
+                let (k, v) = row.map_err(|e| format!("failed to read projection row: {e}"))?;
                 values.insert(k, v);
             }
         }
@@ -1143,7 +1250,14 @@ impl Database {
                 account_scope, entity_type, entity_id, op, payload_json,
                 attempts, next_retry_at_ms, last_error, created_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, NULL, ?6)",
-            params![account_scope, entity_type, entity_id, op, payload_json, created_at_ms],
+            params![
+                account_scope,
+                entity_type,
+                entity_id,
+                op,
+                payload_json,
+                created_at_ms
+            ],
         )
         .map_err(|e| format!("failed to enqueue sync_outbox item: {e}"))?;
         Ok(conn.last_insert_rowid())
@@ -1326,7 +1440,12 @@ impl Database {
                 meta.sync_base_url,
             ],
         )
-        .map_err(|e| format!("failed to update sync_meta for '{}': {e}", meta.account_scope))?;
+        .map_err(|e| {
+            format!(
+                "failed to update sync_meta for '{}': {e}",
+                meta.account_scope
+            )
+        })?;
         Ok(())
     }
 
@@ -1342,6 +1461,20 @@ impl Database {
             params![account_scope, sync_base_url],
         )
         .map_err(|e| format!("failed to update sync_base_url for '{account_scope}': {e}"))?;
+        Ok(())
+    }
+
+    pub fn reset_sync_cursor_for_base_url_change(&self, account_scope: &str) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sync_meta
+             SET server_user_id = NULL,
+                 last_seq = 0,
+                 last_synced_at_ms = NULL
+             WHERE account_scope = ?1",
+            params![account_scope],
+        )
+        .map_err(|e| format!("failed to reset sync cursor for '{account_scope}': {e}"))?;
         Ok(())
     }
 
@@ -2275,6 +2408,26 @@ fn migrate_v9(conn: &mut Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("failed to execute v9 sync platform migration: {e}"))?;
 
+    for key in orca_sync_protocol::SETTINGS_ALLOWLIST {
+        let value = tx
+            .query_row(
+                "SELECT value_json FROM chart_settings WHERE key = ?1",
+                [key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("failed to read pre-sync setting: {e}"))?;
+        if let Some(value) =
+            value.filter(|value| validate_sync_kv_entry("local", key, value).is_ok())
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_kv_state (account_scope, key, value_json, updated_at_ms)
+                 VALUES ('local', ?1, ?2, 0)",
+                params![key, value],
+            ).map_err(|e| format!("failed to preserve pre-sync setting: {e}"))?;
+        }
+    }
+
     set_schema_version(&tx, 9)?;
     tx.commit()
         .map_err(|e| format!("failed to commit v9 migration: {e}"))
@@ -2500,10 +2653,8 @@ mod tests {
         let v5_path = dir.path.join("manual-v5.db");
         {
             let mut conn = Connection::open(&v5_path).expect("open manual v5");
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             migrate_v1(&mut conn).unwrap();
             migrate_v2(&mut conn).unwrap();
             migrate_v3(&mut conn).unwrap();
@@ -2543,7 +2694,9 @@ mod tests {
         assert_eq!(migrated[0].egui_tool, "HorizontalLine");
         assert!(migrated[0].locked);
 
-        let inds = db.load_symbol_indicators("BTCUSDT_PERP").expect("load indicators");
+        let inds = db
+            .load_symbol_indicators("BTCUSDT_PERP")
+            .expect("load indicators");
         assert_eq!(inds.len(), 1);
         assert_eq!(inds[0].name, "Bollinger Bands");
 
@@ -2555,7 +2708,9 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(archived_drawing.as_deref().is_some_and(|s| s.contains("horizontalStraightLine")));
+        assert!(archived_drawing
+            .as_deref()
+            .is_some_and(|s| s.contains("horizontalStraightLine")));
 
         let archived_ind: Option<String> = conn
             .query_row(
@@ -2576,7 +2731,8 @@ mod tests {
         db.save_egui_drawings_json("BTCUSDT_PERP", r#"{"drawings":[1]}"#)
             .expect("save drawings");
         assert_eq!(
-            db.load_egui_drawings_json("btcusdt_perp").expect("load drawings"),
+            db.load_egui_drawings_json("btcusdt_perp")
+                .expect("load drawings"),
             Some(r#"{"drawings":[1]}"#.to_string())
         );
 
@@ -2592,7 +2748,8 @@ mod tests {
         db.save_symbol_indicators("BTCUSDT_PERP", &indicators)
             .expect("save indicators");
         assert_eq!(
-            db.load_symbol_indicators("BTCUSDT_PERP").expect("load indicators"),
+            db.load_symbol_indicators("BTCUSDT_PERP")
+                .expect("load indicators"),
             indicators
         );
 
@@ -2639,7 +2796,11 @@ mod tests {
         let layouts = db.list_chart_layouts().expect("list layouts");
         assert!(layouts.iter().any(|l| l.id == "lay-1" && l.is_favorite));
         db.delete_chart_layout("lay-1").expect("delete layout");
-        assert!(!db.list_chart_layouts().expect("list after delete").iter().any(|l| l.id == "lay-1"));
+        assert!(!db
+            .list_chart_layouts()
+            .expect("list after delete")
+            .iter()
+            .any(|l| l.id == "lay-1"));
     }
 
     #[test]
@@ -2658,13 +2819,18 @@ mod tests {
 
         let db = Database::takeover_legacy_with_backup(&paths).expect("takeover");
         let backup_path = legacy_path.with_extension("db.pre-egui.bak");
-        assert!(backup_path.is_file(), "expected backup at {:?}", backup_path);
+        assert!(
+            backup_path.is_file(),
+            "expected backup at {:?}",
+            backup_path
+        );
         assert_eq!(
             db.get_setting("legacy_pref").expect("read setting"),
             Some(r#"{"ok":true}"#.to_string())
         );
 
-        db.set_setting("after_takeover", "1").expect("write new setting");
+        db.set_setting("after_takeover", "1")
+            .expect("write new setting");
         drop(db);
 
         let _db2 = Database::takeover_legacy_with_backup(&paths).expect("second takeover");
@@ -2697,7 +2863,10 @@ mod tests {
             .expect("cache hit");
         assert_eq!(loaded.bars.len(), 300);
         assert_eq!(loaded.source, "PIA");
-        assert_eq!(loaded.bars[0]["time"], serde_json::json!(1_700_000_000 + 50 * 900));
+        assert_eq!(
+            loaded.bars[0]["time"],
+            serde_json::json!(1_700_000_000 + 50 * 900)
+        );
 
         // Insert 55 distinct pairs and confirm pruning caps table at 48 rows
         for idx in 0..55 {
@@ -2726,10 +2895,8 @@ mod tests {
         let v8_path = dir.path.join("manual-v8.db");
         {
             let mut conn = Connection::open(&v8_path).expect("open manual v8");
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             migrate_v1(&mut conn).unwrap();
             migrate_v2(&mut conn).unwrap();
             migrate_v3(&mut conn).unwrap();
@@ -2950,11 +3117,15 @@ mod tests {
         db.apply_account_settings_projection("acct:aaa")
             .expect("project A");
         assert_eq!(
-            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            db.get_setting("orca_watchlist_groups_v1")
+                .unwrap()
+                .as_deref(),
             Some(r#"[{"name":"Alpha A","symbols":["XAUUSD"]}]"#)
         );
         assert_eq!(
-            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            db.get_setting("orca_ai_agent_config_v1")
+                .unwrap()
+                .as_deref(),
             Some(acct_a_ai.as_str())
         );
         assert_eq!(
@@ -2962,7 +3133,9 @@ mod tests {
             Some(r#""midnight""#)
         );
         assert_eq!(
-            db.get_setting("device_local_window_state").unwrap().as_deref(),
+            db.get_setting("device_local_window_state")
+                .unwrap()
+                .as_deref(),
             Some(r#"{"maximized":true}"#)
         );
 
@@ -2970,16 +3143,22 @@ mod tests {
         db.apply_account_settings_projection("local")
             .expect("project local");
         assert_eq!(
-            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            db.get_setting("orca_watchlist_groups_v1")
+                .unwrap()
+                .as_deref(),
             Some(r#"[{"name":"Local","symbols":["BTCUSDT"]}]"#)
         );
         assert_eq!(
-            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            db.get_setting("orca_ai_agent_config_v1")
+                .unwrap()
+                .as_deref(),
             Some(local_ai)
         );
         assert_eq!(db.get_setting("orca_theme").unwrap(), None);
         assert_eq!(
-            db.get_setting("device_local_window_state").unwrap().as_deref(),
+            db.get_setting("device_local_window_state")
+                .unwrap()
+                .as_deref(),
             Some(r#"{"maximized":true}"#)
         );
 
@@ -2987,11 +3166,15 @@ mod tests {
         db.apply_account_settings_projection("acct:bbb")
             .expect("project B");
         assert_eq!(
-            db.get_setting("orca_watchlist_groups_v1").unwrap().as_deref(),
+            db.get_setting("orca_watchlist_groups_v1")
+                .unwrap()
+                .as_deref(),
             Some(r#"[{"name":"Beta B","symbols":["ETHUSDT"]}]"#)
         );
         assert_eq!(
-            db.get_setting("orca_ai_agent_config_v1").unwrap().as_deref(),
+            db.get_setting("orca_ai_agent_config_v1")
+                .unwrap()
+                .as_deref(),
             Some(acct_b_ai.as_str())
         );
         assert_eq!(db.get_setting("orca_theme").unwrap(), None);
@@ -3023,13 +3206,22 @@ mod tests {
         };
         db.upsert_ai_thread(&thread_a).unwrap();
         db.upsert_ai_thread(&thread_b).unwrap();
-        assert_eq!(db.list_ai_threads("acct:aaa", false).unwrap(), vec![thread_a.clone()]);
-        assert_eq!(db.list_ai_threads("acct:bbb", false).unwrap(), vec![thread_b.clone()]);
+        assert_eq!(
+            db.list_ai_threads("acct:aaa", false).unwrap(),
+            vec![thread_a.clone()]
+        );
+        assert_eq!(
+            db.list_ai_threads("acct:bbb", false).unwrap(),
+            vec![thread_b.clone()]
+        );
         assert!(db.list_ai_threads("local", false).unwrap().is_empty());
 
         db.soft_delete_ai_thread("acct:aaa", "thr-1", 4000).unwrap();
         assert!(db.list_ai_threads("acct:aaa", false).unwrap().is_empty());
-        assert_eq!(db.list_ai_threads("acct:aaa", true).unwrap()[0].deleted_at_ms, Some(4000));
+        assert_eq!(
+            db.list_ai_threads("acct:aaa", true).unwrap()[0].deleted_at_ms,
+            Some(4000)
+        );
         assert_eq!(db.list_ai_threads("acct:bbb", false).unwrap().len(), 1);
 
         let msg_a1 = StoredAiMessage {
@@ -3082,12 +3274,16 @@ mod tests {
             db.list_ai_messages("acct:bbb", "thr-1").unwrap(),
             vec![msg_b.clone()]
         );
-        db.soft_delete_ai_message("acct:aaa", "msg-1", 5000).unwrap();
+        db.soft_delete_ai_message("acct:aaa", "msg-1", 5000)
+            .unwrap();
         assert_eq!(
             db.list_ai_messages("acct:aaa", "thr-1").unwrap(),
             vec![msg_a2]
         );
-        assert_eq!(db.list_ai_messages("acct:bbb", "thr-1").unwrap(), vec![msg_b]);
+        assert_eq!(
+            db.list_ai_messages("acct:bbb", "thr-1").unwrap(),
+            vec![msg_b]
+        );
 
         // Attachments isolated by account_scope.
         let att_a = StoredAiAttachment {
@@ -3111,13 +3307,16 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(
-            db.list_ai_attachments_for_message("acct:aaa", "msg-1").unwrap(),
+            db.list_ai_attachments_for_message("acct:aaa", "msg-1")
+                .unwrap(),
             vec![att_a]
         );
         db.update_ai_attachment_upload_state("acct:aaa", "media-1", "uploaded")
             .unwrap();
         assert_eq!(
-            db.list_ai_attachments_for_message("acct:aaa", "msg-1").unwrap()[0].upload_state,
+            db.list_ai_attachments_for_message("acct:aaa", "msg-1")
+                .unwrap()[0]
+                .upload_state,
             "uploaded"
         );
         assert!(db
@@ -3126,14 +3325,7 @@ mod tests {
 
         // Outbox FIFO, retry, done, and account isolation.
         assert!(db
-            .enqueue_sync_outbox(
-                "acct:aaa",
-                "setting",
-                "not_allowed",
-                "upsert",
-                "{}",
-                1000
-            )
+            .enqueue_sync_outbox("acct:aaa", "setting", "not_allowed", "upsert", "{}", 1000)
             .is_err());
         let seq1 = db
             .enqueue_sync_outbox(
@@ -3232,8 +3424,7 @@ mod tests {
             .is_err());
 
         // Wrapper containing unexpected non-secret sibling field must be rejected.
-        let unknown_sibling =
-            r#"{"valueJson":"{\"temperature\":0.5}","unexpected":"extra"}"#;
+        let unknown_sibling = r#"{"valueJson":"{\"temperature\":0.5}","unexpected":"extra"}"#;
         assert!(db
             .enqueue_sync_outbox(
                 "acct:aaa",
@@ -3319,10 +3510,14 @@ mod tests {
             db.list_ai_messages("acct:aaa", "thr-new").unwrap(),
             vec![newer.clone()]
         );
-        assert!(db.list_ai_messages("acct:aaa", "thr-old").unwrap().is_empty());
+        assert!(db
+            .list_ai_messages("acct:aaa", "thr-old")
+            .unwrap()
+            .is_empty());
 
         // Tombstone set on existing message stays sticky even against a higher server_seq replay with deleted_at_ms = None.
-        db.soft_delete_ai_message("acct:aaa", "msg-1", 6000).unwrap();
+        db.soft_delete_ai_message("acct:aaa", "msg-1", 6000)
+            .unwrap();
         let resurrect_attempt = StoredAiMessage {
             server_seq: 60,
             content: "should stay deleted".into(),
@@ -3330,7 +3525,10 @@ mod tests {
             ..newer
         };
         db.upsert_ai_message(&resurrect_attempt).unwrap();
-        assert!(db.list_ai_messages("acct:aaa", "thr-new").unwrap().is_empty());
+        assert!(db
+            .list_ai_messages("acct:aaa", "thr-new")
+            .unwrap()
+            .is_empty());
 
         let conn = db.lock_conn().unwrap();
         let (deleted_at, seq, content): (Option<i64>, i64, String) = conn
@@ -3362,7 +3560,10 @@ mod tests {
         db.set_sync_vault_version_meta(scope, 4).unwrap();
 
         let meta = db.get_or_create_sync_meta(scope).unwrap();
-        assert_eq!(meta.sync_base_url.as_deref(), Some("https://sync.example.com"));
+        assert_eq!(
+            meta.sync_base_url.as_deref(),
+            Some("https://sync.example.com")
+        );
         assert_eq!(meta.server_user_id.as_deref(), Some("user-xyz"));
         assert_eq!(meta.last_seq, 15);
         assert_eq!(meta.last_synced_at_ms, Some(2_500));
@@ -3390,5 +3591,82 @@ mod tests {
         let kept = db.get_sync_kv(scope, "orca_theme").unwrap().unwrap();
         assert_eq!(kept.value_json, r#""midnight""#);
         assert_eq!(kept.updated_at_ms, 2_000);
+    }
+
+    #[test]
+    fn test_migrate_v9_preserves_local_settings_and_detects_other_accounts() {
+        let dir = TempDirGuard::new("orca-db-v9-local-seed");
+        let v8_path = dir.path.join("manual-v8-local.db");
+        let local_wl = r#"[{"name":"Local Core","symbols":["BTCUSDT"]}]"#;
+        let local_ai = r#"{"baseUrl":"http://127.0.0.1:11434/v1","model":"local-llm","protocol":"chat","temperature":0.2,"customSystemPrompt":"Local prompt"}"#;
+        {
+            let mut conn = Connection::open(&v8_path).expect("open manual v8");
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            migrate_v1(&mut conn).unwrap();
+            migrate_v2(&mut conn).unwrap();
+            migrate_v3(&mut conn).unwrap();
+            migrate_v4(&mut conn).unwrap();
+            migrate_v5(&mut conn).unwrap();
+            migrate_v6(&mut conn).unwrap();
+            migrate_v7(&mut conn).unwrap();
+            migrate_v8(&mut conn).unwrap();
+            conn.execute(
+                "INSERT INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                params!["orca_watchlist_groups_v1", local_wl],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chart_settings (key, value_json) VALUES (?1, ?2)",
+                params!["orca_ai_agent_config_v1", local_ai],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open_at(&v8_path).expect("upgrade v8 -> v9");
+        assert_eq!(
+            db.get_sync_kv("local", "orca_watchlist_groups_v1")
+                .unwrap()
+                .unwrap()
+                .value_json,
+            local_wl
+        );
+        assert_eq!(
+            db.get_sync_kv("local", "orca_ai_agent_config_v1")
+                .unwrap()
+                .unwrap()
+                .value_json,
+            local_ai
+        );
+
+        assert!(!db.has_other_account_state("acct:aaa").unwrap());
+        let _ = db.get_or_create_sync_meta("acct:aaa").unwrap();
+        assert!(!db.has_other_account_state("acct:aaa").unwrap());
+        assert!(db.has_other_account_state("acct:bbb").unwrap());
+
+        let acct_wl = r#"[{"name":"Account A","symbols":["XAUUSD"]}]"#;
+        db.upsert_sync_kv(&StoredSyncKv {
+            account_scope: "acct:aaa".into(),
+            key: "orca_watchlist_groups_v1".into(),
+            value_json: acct_wl.into(),
+            updated_at_ms: 500,
+            server_version: 0,
+            server_seq: 0,
+        })
+        .unwrap();
+        db.apply_account_settings_projection_with_local_fallback("acct:aaa")
+            .unwrap();
+        assert_eq!(
+            db.get_setting("orca_watchlist_groups_v1")
+                .unwrap()
+                .as_deref(),
+            Some(acct_wl)
+        );
+        assert_eq!(
+            db.get_setting("orca_ai_agent_config_v1")
+                .unwrap()
+                .as_deref(),
+            Some(local_ai)
+        );
     }
 }

@@ -13,6 +13,7 @@ release-notes.md
 .DS_Store
 Thumbs.db
 node_modules/
+.expo/
 
 # AI assistant & agent artifacts
 .claude/

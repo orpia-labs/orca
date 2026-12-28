@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 orca-core = { path = "../orca-core" }
 orca-econ = { path = "../orca-econ" }
-orca-sync-protocol = { path = "../orca-sync-protocol" }
+orca-sync-protocol = { git = "https://github.com/orpia-labs/orca-sync-protocol.git", rev = "841732cafd6df76d74bb8939460d13e0de5cc96a" }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui-charts = { workspace = true }

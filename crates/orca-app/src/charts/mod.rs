@@ -1597,6 +1597,12 @@ impl OrcaChartPanel {
         self.chart.enable_tracking_mode();
     }
 
+    pub(crate) fn snapshot_png_bytes(&self, ctx: &egui::Context) -> Result<Vec<u8>, String> {
+        self.chart
+            .export_png(ctx, &ImageExportOptions::default())
+            .map_err(|e| format!("chart PNG export failed: {e:?}"))
+    }
+
     pub fn export_snapshot_png(
         &self,
         ctx: &egui::Context,
@@ -1604,10 +1610,7 @@ impl OrcaChartPanel {
     ) -> Result<PathBuf, String> {
         std::fs::create_dir_all(save_dir)
             .map_err(|e| format!("failed to create snapshot directory: {e}"))?;
-        let png_bytes = self
-            .chart
-            .export_png(ctx, &ImageExportOptions::default())
-            .map_err(|e| format!("chart PNG export failed: {e:?}"))?;
+        let png_bytes = self.snapshot_png_bytes(ctx)?;
         let clean_sym: String = self
             .symbol
             .chars()

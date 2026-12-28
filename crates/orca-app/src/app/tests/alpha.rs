@@ -9,7 +9,9 @@ fn test_ai_threads_persist_across_reopen_and_delete_tombstones() {
         avatar_url: None,
     });
     let scope = app.current_account_scope();
-    let thread_id = app.create_ai_thread("Saved conversation").expect("create thread");
+    let thread_id = app
+        .create_ai_thread("Saved conversation")
+        .expect("create thread");
     app.persist_ai_message(&thread_id, "user", "Remember this", None, Vec::new())
         .expect("save message");
 
@@ -17,13 +19,235 @@ fn test_ai_threads_persist_across_reopen_and_delete_tombstones() {
     let reopened = orca_core::Database::open_isolated(&paths).expect("reopen database");
     let threads = reopened.list_ai_threads(&scope, false).unwrap();
     assert_eq!(threads[0].id, thread_id);
-    assert_eq!(reopened.list_ai_messages(&scope, &thread_id).unwrap()[0].content, "Remember this");
+    assert_eq!(
+        reopened.list_ai_messages(&scope, &thread_id).unwrap()[0].content,
+        "Remember this"
+    );
     app.delete_ai_thread(&thread_id).expect("delete thread");
     assert!(reopened.list_ai_threads(&scope, false).unwrap().is_empty());
-    assert!(reopened.list_pending_outbox(&scope, i64::MAX, 20).unwrap().iter().any(|item| {
-        item.entity_type == "ai_thread" && item.entity_id == thread_id && item.op == "delete"
-    }));
+    assert!(reopened
+        .list_pending_outbox(&scope, i64::MAX, 20)
+        .unwrap()
+        .iter()
+        .any(|item| {
+            item.entity_type == "ai_thread" && item.entity_id == thread_id && item.op == "delete"
+        }));
     drop(reopened);
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn save_ai_image_fixture(app: &OrcaApp) -> (AgentChatMessage, std::path::PathBuf) {
+    use image::ImageEncoder;
+    use orca_core::db::{StoredAiAttachment, StoredAiMessage};
+
+    let thread_id = app.create_ai_thread("Image fixture").unwrap();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[32, 64, 128, 255], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let media_id = uuid::Uuid::new_v4().to_string();
+    let scope = app.current_account_scope();
+    let now = Utc::now().timestamp_millis();
+    app.core
+        .sync()
+        .try_save_local_message_with_media_and_enqueue(
+            &StoredAiMessage {
+                account_scope: scope.clone(),
+                id: id.clone(),
+                thread_id: thread_id.clone(),
+                role: "user".into(),
+                content: "Describe the image".into(),
+                thought: None,
+                calls_json: "[]".into(),
+                attachments_json: "[]".into(),
+                deleted_at_ms: None,
+                created_at_ms: now,
+                server_seq: 0,
+            },
+            vec![(
+                StoredAiAttachment {
+                    account_scope: scope.clone(),
+                    media_id: media_id.clone(),
+                    message_id: Some(id.clone()),
+                    mime_type: "image/png".into(),
+                    sha256: String::new(),
+                    size_bytes: png.len() as i64,
+                    width: Some(1),
+                    height: Some(1),
+                    file_name: Some("fixture.png".into()),
+                    chart_meta_json: None,
+                    local_path: None,
+                    upload_state: "local_only".into(),
+                    created_at_ms: now,
+                },
+                png,
+            )],
+        )
+        .unwrap();
+    let row = app
+        .core
+        .db()
+        .list_ai_messages(&scope, &thread_id)
+        .unwrap()
+        .remove(0);
+    let attachment = app
+        .core
+        .db()
+        .list_ai_attachments_for_message(&scope, &id)
+        .unwrap()
+        .remove(0);
+    (
+        AgentChatMessage {
+            id,
+            thread_id,
+            role: row.role,
+            content: row.content,
+            thought: row.thought,
+            calls: Vec::new(),
+            attachments: serde_json::from_str(&row.attachments_json).unwrap(),
+            timestamp_ms: row.created_at_ms,
+            server_seq: 0,
+        },
+        std::path::PathBuf::from(attachment.local_path.unwrap()),
+    )
+}
+
+#[test]
+fn test_ai_vision_error_preserves_message_and_attachment() {
+    let (mut app, dir, _ctx) = test_app();
+    let (message, path) = save_ai_image_fixture(&app);
+    app.alpha_ai.selected_thread = Some(message.thread_id.clone());
+    app.alpha_ai.messages.push(message.clone());
+    app.alpha_ai.active_run_id = 1;
+    app.alpha_ai.is_busy = true;
+    app.core.emit(CoreEvent::AiAgentFailed {
+        run_id: 1,
+        error: "image_url is not supported".into(),
+    });
+    app.drain_backend();
+
+    assert!(!app.alpha_ai.is_busy);
+    assert!(app
+        .alpha_ai
+        .thread_error
+        .as_deref()
+        .unwrap()
+        .contains("may not support images"));
+    let db = app.core.db();
+    assert_eq!(
+        db.list_ai_messages("local", &message.thread_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    let attachments = db
+        .list_ai_attachments_for_message("local", &message.id)
+        .unwrap();
+    assert_eq!(attachments[0].media_id, message.attachments[0].media_id);
+    assert!(path.is_file());
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_ai_media_ready_registers_cached_thumbnail_path() {
+    let (mut app, dir, ctx) = test_app();
+    let (message, path) = save_ai_image_fixture(&app);
+    let media_id = message.attachments[0].media_id.clone();
+    app.alpha_ai.messages.push(message);
+    app.core.emit(CoreEvent::AiMediaReady {
+        media_id: media_id.clone(),
+        path: path.clone(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !app.alpha_ai.media_paths.contains_key(&media_id) {
+        app.drain_backend();
+        app.drain_ai_media(&ctx);
+        assert!(
+            Instant::now() < deadline,
+            "AI cached media did not reach the panel"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.alpha_ai.media_paths.get(&media_id), Some(&path));
+    assert!(app.alpha_ai.media_textures.contains_key(&media_id));
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_ai_failed_prompt_save_restores_draft_without_transcript_entry() {
+    let (mut app, dir, _ctx) = test_app();
+    app.alpha_ai.active_run_id = 7;
+    app.alpha_ai.is_busy = true;
+    app.core.emit(CoreEvent::AiPromptSaveFailed {
+        run_id: 7,
+        prompt: "Try again".into(),
+    });
+    app.drain_backend();
+    assert_eq!(app.alpha_ai.input, "Try again");
+    assert!(app.alpha_ai.messages.is_empty());
+    assert!(app.alpha_ai.selected_thread.is_none());
+    assert!(!app.alpha_ai.is_busy);
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_ai_busy_thread_refresh_is_deferred_not_lost() {
+    let (mut app, dir, _ctx) = test_app();
+    let thread_id = app.create_ai_thread("Available after the turn").unwrap();
+    app.alpha_ai.loaded_scope = Some("local".into());
+    app.alpha_ai.is_busy = true;
+    app.core.emit(CoreEvent::AiThreadsUpdated);
+    app.drain_backend();
+    assert!(app.alpha_ai.refresh_pending);
+    assert!(!app.alpha_ai.loading_thread);
+
+    app.alpha_ai.is_busy = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.alpha_ai.selected_thread.as_deref() != Some(thread_id.as_str()) {
+        app.drain_backend();
+        assert!(
+            Instant::now() < deadline,
+            "deferred thread refresh was lost"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_ai_unsaved_reply_survives_refresh_of_open_thread() {
+    let (mut app, dir, _ctx) = test_app();
+    let (mut reply, _) = save_ai_image_fixture(&app);
+    reply.id = "unsaved-reply".into();
+    reply.role = "assistant".into();
+    reply.content = "Keep this visible".into();
+    reply.attachments.clear();
+    let id = reply.id.clone();
+    app.alpha_ai.loaded_scope = Some("local".into());
+    app.alpha_ai.selected_thread = Some(reply.thread_id.clone());
+    app.alpha_ai.active_run_id = 7;
+    app.alpha_ai.saving_reply = true;
+    app.alpha_ai.messages.push(reply);
+    app.core.emit(CoreEvent::AiThreadsUpdated);
+    app.drain_backend();
+    assert!(!app.alpha_ai.loading_thread);
+    app.core.emit(CoreEvent::AiReplySaveFinished { run_id: 7, message_id: id.clone(), saved: false });
+    app.drain_backend();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.alpha_ai.loading_thread {
+        app.drain_backend();
+        assert!(Instant::now() < deadline, "conversation refresh did not complete");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.alpha_ai.messages.iter().any(|message| message.id == id));
+    assert!(app.alpha_ai.unsaved_replies.contains(&id));
+    assert!(app.alpha_ai.thread_error.as_deref().unwrap().contains("could not be saved"));
     app.core.shutdown();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1010,7 +1234,10 @@ fn ai_agent_can_plot_every_supported_drawing_tool_on_chart() {
         tested += 1;
     }
 
-    assert!(tested >= 80, "expected >=80 drawable tools, tested {tested}");
+    assert!(
+        tested >= 80,
+        "expected >=80 drawable tools, tested {tested}"
+    );
     assert_eq!(app.chart_panel.drawing_count(), tested);
     let warnings: Vec<_> = app
         .log_lines

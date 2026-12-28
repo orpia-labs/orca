@@ -1,5 +1,25 @@
 use super::*;
 
+pub(super) fn decode_community_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "Unknown chart image format.".to_string())?;
+    let mut reader = reader;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(orca_sync_protocol::MAX_MEDIA_DIMENSION);
+    limits.max_image_height = Some(orca_sync_protocol::MAX_MEDIA_DIMENSION);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader
+        .decode()
+        .map_err(|_| "Could not decode chart snapshot image.".to_string())?
+        .to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
 impl OrcaApp {
     pub(super) fn render_monitor_view(&mut self, ui: &mut egui::Ui) {
         self.chart_panel.set_monitor_readonly(true);
@@ -375,7 +395,7 @@ impl OrcaApp {
                 self.settings_state.sync_base_url_error = None;
                 let scope = self.current_account_scope();
                 let sync = Arc::clone(self.core.sync());
-                self.core.spawn_blocking(move || {
+                self.queue_sync_settings_work(move || {
                     sync.set_sync_base_url(&scope, next_url);
                 });
             }
@@ -765,6 +785,452 @@ impl OrcaApp {
             ViewId::Macro => self.render_macro_desk_view(ui),
             ViewId::Econ => self.render_econ_view(ui),
             ViewId::Research => self.render_research_view(ui),
+            ViewId::Community => self.render_community_view(ui, ctx),
+        }
+    }
+
+    pub(super) fn community_session(&self) -> Option<(String, String)> {
+        let (token, base_url, _) = core_auth::resolve_credentials();
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            return None;
+        }
+        let scope = self.current_account_scope();
+        let resolved_base = orca_core::sync::resolve_sync_base_url(self.core.db(), &scope, &base_url);
+        Some((resolved_base, token))
+    }
+
+    pub(super) fn refresh_community_ideas(&mut self, symbol: Option<String>, bookmarks_only: bool) {
+        let Some((base_url, token)) = self.community_session() else {
+            self.community_view.last_error = Some("Sign in required for Community.".to_string());
+            return;
+        };
+        self.community_view.loading = true;
+        self.community_view.last_error = None;
+        self.core
+            .fetch_community_ideas(base_url, token, symbol, bookmarks_only);
+    }
+
+    pub(super) fn start_community_room(&mut self, room: String) {
+        let Some((base_url, token)) = self.community_session() else {
+            self.community_view.last_error = Some("Sign in required for Community.".to_string());
+            return;
+        };
+        self.community_view.active_room = room.clone();
+        self.community_view.loading = true;
+        let after = self.community_view.latest_room_seq(&room);
+        self.core
+            .fetch_community_room_messages(base_url.clone(), token.clone(), room.clone(), None);
+        self.core
+            .connect_community_room_stream(base_url, token, room, after);
+    }
+
+    pub(super) fn capture_chart_snapshot_for_community(&mut self, ctx: &egui::Context) {
+        let slot = self.alpha_split.effective_active_slot();
+        let (chart, symbol, timeframe) = if slot == 0 {
+            (&self.chart_panel, self.active_symbol.clone(), self.active_tf.clone())
+        } else if let Some(sec) = self.alpha_split.secondary_slots.get(slot - 1) {
+            (&sec.chart, sec.symbol.clone(), sec.timeframe.clone())
+        } else {
+            (&self.chart_panel, self.active_symbol.clone(), self.active_tf.clone())
+        };
+        let chart_tf = crate::views::community::alpha_tf_to_community_tf(&timeframe).to_string();
+        let chart_meta = orca_sync_protocol::dto::ChartSnapshotMeta {
+            symbol: Some(symbol.clone()),
+            timeframe: Some(chart_tf.clone()),
+            chart_type: Some(OrcaChartPanel::chart_type_name(chart.chart_type()).into()),
+            indicators: chart
+                .removable_studies(&[])
+                .into_iter()
+                .map(|(_, name, _)| name)
+                .collect(),
+            captured_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let raw_png = match chart.snapshot_png_bytes(ctx) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.community_view.last_error = Some(format!(
+                    "Could not capture chart snapshot. Open ORCA Alpha first ({err})."
+                ));
+                return;
+            }
+        };
+        self.apply_community_draft_image_bytes(
+            ctx,
+            &raw_png,
+            format!("{symbol} ({chart_tf})"),
+            Some(chart_meta),
+        );
+    }
+
+    pub(super) fn open_community_with_chart_snapshot(&mut self, ctx: &egui::Context) {
+        let slot = self.alpha_split.effective_active_slot();
+        let (symbol, timeframe) = if slot == 0 {
+            (self.active_symbol.clone(), self.active_tf.clone())
+        } else if let Some(sec) = self.alpha_split.secondary_slots.get(slot - 1) {
+            (sec.symbol.clone(), sec.timeframe.clone())
+        } else {
+            (self.active_symbol.clone(), self.active_tf.clone())
+        };
+        self.community_view.draft_symbol = symbol.to_ascii_uppercase();
+        self.community_view.draft_timeframe =
+            crate::views::community::alpha_tf_to_community_tf(&timeframe).to_string();
+        self.community_view.active_tab = crate::views::community::CommunityTab::Ideas;
+        self.community_view.composer_open = true;
+        self.community_view.scroll_to_top_requested = true;
+        self.capture_chart_snapshot_for_community(ctx);
+        self.set_active_view(ViewId::Community);
+        if self.auth.is_some() {
+            self.refresh_community_ideas(None, false);
+        }
+    }
+
+    pub(super) fn attach_community_image_path(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
+        use std::io::Read;
+        if !path.is_file() {
+            self.community_view.last_error = Some("Choose a PNG, JPEG, or WebP chart image.".to_string());
+            return;
+        }
+        let file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(_) => {
+                self.community_view.last_error = Some("Could not open the selected image file.".to_string());
+                return;
+            }
+        };
+        let cap = 32 * 1024 * 1024_u64;
+        let mut bytes = Vec::new();
+        if file.take(cap + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > cap {
+            self.community_view.last_error = Some("Image file exceeds the 32 MiB limit.".to_string());
+            return;
+        }
+        let label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Chart screenshot")
+            .to_string();
+        self.apply_community_draft_image_bytes(ctx, &bytes, label, None);
+    }
+
+    fn apply_community_draft_image_bytes(
+        &mut self,
+        ctx: &egui::Context,
+        raw_bytes: &[u8],
+        label: String,
+        chart_meta: Option<orca_sync_protocol::dto::ChartSnapshotMeta>,
+    ) {
+        let norm = match orca_core::sync::media::normalize_image_bytes(raw_bytes) {
+            Ok(n) => n,
+            Err(err) => {
+                self.community_view.last_error = Some(err);
+                return;
+            }
+        };
+        let color_image = match decode_community_image(&norm.bytes) {
+            Ok(img) => img,
+            Err(err) => {
+                self.community_view.last_error = Some(err);
+                return;
+            }
+        };
+        let tex = ctx.load_texture(
+            "community-draft-snapshot",
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.community_view.last_error = None;
+        self.community_view.draft_snapshot = Some(crate::views::community::DraftChartSnapshot {
+            bytes: norm.bytes,
+            width: norm.width,
+            height: norm.height,
+            label,
+            chart_meta,
+            preview: Some(tex),
+        });
+    }
+
+    pub(super) fn request_missing_community_media(&mut self) {
+        let Some((base_url, token)) = self.community_session() else {
+            return;
+        };
+        let missing: Vec<String> = self
+            .community_view
+            .ideas
+            .iter()
+            .chain(self.community_view.bookmarks.iter())
+            .filter_map(|idea| idea.chart_media_id.clone())
+            .filter(|id| {
+                !self.community_view.media_textures.contains_key(id)
+                    && !self.community_view.pending_media_images.contains_key(id)
+                    && !self.community_view.media_loading.contains(id)
+                    && !self.community_view.media_errors.contains_key(id)
+            })
+            .collect();
+        for media_id in missing {
+            self.community_view.media_loading.insert(media_id.clone());
+            self.core
+                .fetch_community_media(base_url.clone(), token.clone(), media_id);
+        }
+    }
+
+    pub(super) fn poll_community_avatars(&mut self, ctx: &egui::Context) {
+        const MAX_COMMUNITY_AVATARS: usize = 128;
+        while let Ok((url, outcome)) = self.community_avatar_rx.try_recv() {
+            if let Ok(img) = outcome {
+                if self.community_view.author_avatars.len() >= MAX_COMMUNITY_AVATARS {
+                    if let Some(evict_key) = self.community_view.author_avatars.keys().next().cloned() {
+                        self.community_view.author_avatars.remove(&evict_key);
+                    }
+                }
+                let tex = ctx.load_texture(
+                    format!("orca_community_avatar_{url}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.community_view.author_avatars.insert(url, tex);
+            }
+        }
+    }
+
+    pub(super) fn request_missing_community_avatars(&mut self) {
+        let mut urls = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let candidates = self
+            .community_view
+            .ideas
+            .iter()
+            .chain(self.community_view.bookmarks.iter())
+            .filter_map(|i| i.author_avatar_url.as_deref())
+            .chain(
+                self.community_view
+                    .comments_by_idea
+                    .values()
+                    .flat_map(|list| list.iter().filter_map(|c| c.author_avatar_url.as_deref())),
+            )
+            .chain(
+                self.community_view
+                    .room_messages
+                    .values()
+                    .flat_map(|list| list.iter().filter_map(|m| m.author_avatar_url.as_deref())),
+            );
+        for raw in candidates {
+            let trimmed = raw.trim();
+            if !trimmed.starts_with("https://")
+                || self.community_view.author_avatars.contains_key(trimmed)
+                || self.community_view.author_avatars_requested.contains(trimmed)
+                || !seen.insert(trimmed.to_string())
+            {
+                continue;
+            }
+            self.community_view
+                .author_avatars_requested
+                .insert(trimmed.to_string());
+            urls.push(trimmed.to_string());
+        }
+        if !urls.is_empty() {
+            let tx = self.community_avatar_tx.clone();
+            self.spawn_image_fetches(urls, tx, |bytes| decode_circular_avatar(bytes, 64));
+        }
+    }
+
+    pub(super) fn render_community_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.poll_community_avatars(ctx);
+        let signed_in = self.auth.is_some();
+        let actions = crate::views::community::render_community_view(
+            ui,
+            &self.theme,
+            &mut self.community_view,
+            signed_in,
+            &self.active_symbol,
+        );
+        for action in actions {
+            use crate::views::community::CommunityAction;
+            match action {
+                CommunityAction::RequestSignIn => self.show_auth_modal = true,
+                CommunityAction::OpenSymbolOnChart(sym) => {
+                    self.select_symbol(sym);
+                    self.set_active_view(ViewId::Alpha);
+                }
+                CommunityAction::CaptureActiveChart => self.capture_chart_snapshot_for_community(ctx),
+                CommunityAction::AttachImagePath(path) => self.attach_community_image_path(ctx, path),
+                CommunityAction::RetryMedia(media_id) => {
+                    self.community_view.media_errors.remove(&media_id);
+                    self.community_view.media_loading.remove(&media_id);
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.community_view.media_loading.insert(media_id.clone());
+                        self.core.fetch_community_media(base_url, token, media_id);
+                    }
+                }
+                CommunityAction::RefreshIdeas {
+                    symbol,
+                    bookmarks_only,
+                } => {
+                    self.core.stop_community_room_stream();
+                    self.refresh_community_ideas(symbol, bookmarks_only);
+                }
+                CommunityAction::PublishIdea {
+                    symbol,
+                    timeframe,
+                    bias,
+                    title,
+                    body,
+                    news_id,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.community_view.loading = true;
+                        let chart_snapshot = self
+                            .community_view
+                            .draft_snapshot
+                            .as_ref()
+                            .map(|snap| (snap.bytes.clone(), snap.chart_meta.clone()));
+                        let req = orca_core::community::CreateIdeaRequest {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            symbol,
+                            timeframe,
+                            bias,
+                            title,
+                            body,
+                            news_id,
+                            chart_media_id: None,
+                        };
+                        self.core
+                            .publish_community_idea(base_url, token, req, chart_snapshot);
+                    }
+                }
+                CommunityAction::UpdateIdea {
+                    idea_id,
+                    symbol,
+                    timeframe,
+                    bias,
+                    title,
+                    body,
+                    clear_chart_media,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.community_view.loading = true;
+                        let chart_snapshot = self
+                            .community_view
+                            .draft_snapshot
+                            .as_ref()
+                            .map(|snap| (snap.bytes.clone(), snap.chart_meta.clone()));
+                        let req = orca_core::community::UpdateIdeaRequest {
+                            symbol,
+                            timeframe,
+                            bias,
+                            title,
+                            body,
+                            chart_media_id: None,
+                            clear_chart_media: if chart_snapshot.is_some() {
+                                false
+                            } else {
+                                clear_chart_media
+                            },
+                        };
+                        self.core.update_community_idea(
+                            base_url,
+                            token,
+                            idea_id,
+                            req,
+                            chart_snapshot,
+                        );
+                    }
+                }
+                CommunityAction::DeleteIdea(idea_id) => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.community_view.loading = true;
+                        self.core.delete_community_idea(base_url, token, idea_id);
+                    }
+                }
+                CommunityAction::SelectIdea(idea_id) => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.core
+                            .fetch_community_idea_detail(base_url, token, idea_id);
+                    }
+                }
+                CommunityAction::PostComment {
+                    idea_id,
+                    reply_to,
+                    body,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        let req = orca_core::community::CreateCommentRequest {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            reply_to,
+                            body,
+                        };
+                        self.core
+                            .post_community_comment(base_url, token, idea_id, req);
+                    }
+                }
+                CommunityAction::ToggleReaction { idea_id, enable } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.core
+                            .toggle_community_reaction(base_url, token, idea_id, enable);
+                    }
+                }
+                CommunityAction::ToggleBookmark { idea_id, enable } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.core
+                            .toggle_community_bookmark(base_url, token, idea_id, enable);
+                    }
+                }
+                CommunityAction::SelectRoom(room) => self.start_community_room(room),
+                CommunityAction::RefreshRoom(room) => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.community_view.loading = true;
+                        self.core
+                            .fetch_community_room_messages(base_url, token, room, None);
+                    }
+                }
+                CommunityAction::PostRoomMessage {
+                    room,
+                    reply_to,
+                    body,
+                    news_id,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        let req = orca_core::community::PostRoomMessageRequest {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            body,
+                            reply_to,
+                            news_id,
+                        };
+                        self.core
+                            .post_community_room_message(base_url, token, room, req);
+                    }
+                }
+                CommunityAction::SubmitReport {
+                    kind,
+                    target_id,
+                    room,
+                    reason,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        let req = orca_core::community::ReportRequest {
+                            kind,
+                            target_id,
+                            room,
+                            reason,
+                        };
+                        self.core.report_community_content(base_url, token, req);
+                    }
+                }
+                CommunityAction::SetRelationship {
+                    target_user_id,
+                    action,
+                    enable,
+                } => {
+                    if let Some((base_url, token)) = self.community_session() {
+                        self.core.set_community_relationship(
+                            base_url,
+                            token,
+                            target_user_id,
+                            action,
+                            enable,
+                        );
+                    }
+                }
+            }
         }
     }
 

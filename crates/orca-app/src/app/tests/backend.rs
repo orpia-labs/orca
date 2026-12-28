@@ -5,12 +5,20 @@ fn theme_resolved_dark_surface_matches_clear_color() {
     let mut theme = OrcaTheme::default();
     assert_eq!(
         theme.bg().to_normalized_gamma_f32(),
-        Color32::from_gray(0x0a).to_normalized_gamma_f32()
+        Color32::from_rgb(0x00, 0x00, 0x00).to_normalized_gamma_f32()
+    );
+    assert_eq!(
+        theme.panel().to_normalized_gamma_f32(),
+        Color32::from_rgb(0x0f, 0x0f, 0x0f).to_normalized_gamma_f32()
     );
     theme.set_dark_surface(DarkSurface::PitchBlack);
     assert_eq!(
         theme.bg().to_normalized_gamma_f32(),
         Color32::from_rgb(0x00, 0x00, 0x00).to_normalized_gamma_f32()
+    );
+    assert_eq!(
+        theme.panel().to_normalized_gamma_f32(),
+        Color32::from_rgb(0x07, 0x07, 0x07).to_normalized_gamma_f32()
     );
     theme.set_preference(ThemePreference::Light);
     assert_eq!(theme.resolved(), ResolvedTheme::Light);
@@ -1832,7 +1840,10 @@ fn test_sync_settings_applied_reloads_theme_and_watchlist_without_outbox_echo() 
     let deadline = Instant::now() + Duration::from_secs(2);
     while app.theme.preference() != ThemePreference::Light {
         app.drain_backend();
-        assert!(Instant::now() < deadline, "settings projection did not complete");
+        assert!(
+            Instant::now() < deadline,
+            "settings projection did not complete"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -1871,7 +1882,10 @@ fn stale_settings_projection_does_not_overwrite_local_theme_edit() {
     let revisions = app.sync_setting_revisions.clone();
     app.handle_settings_action(&ctx, SettingsAction::SetTheme(ThemePreference::Light));
     app.vault_ui_tx
-        .send(("local".into(), VaultUiMessage::SettingsReloaded(Box::new(stale), revisions)))
+        .send((
+            "local".into(),
+            VaultUiMessage::SettingsReloaded(Box::new(stale), revisions),
+        ))
         .unwrap();
 
     app.drain_vault_ui_messages();
@@ -2043,6 +2057,96 @@ fn test_auth_sign_out_clears_vault_state_and_restores_local_settings() {
         app.core.sync().vault_state(),
         orca_core::sync::VaultState::NotInitialized
     );
+
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_sync_status_changed_preserves_dirty_base_url_draft_until_saved() {
+    let (mut app, dir, ctx) = test_app();
+    let scope = app.current_account_scope();
+
+    app.settings_state.sync_base_url_draft = "https://draft.example.com".to_string();
+    app.settings_state.sync_base_url_dirty = true;
+
+    app.core.emit(CoreEvent::SyncStatusChanged(
+        orca_core::sync::SyncStatusSnapshot {
+            sync_base_url: "https://old.example.com".to_string(),
+            ..Default::default()
+        },
+    ));
+    app.drain_backend();
+
+    assert_eq!(
+        app.settings_state.sync_base_url_draft,
+        "https://draft.example.com"
+    );
+    assert!(app.settings_state.sync_base_url_dirty);
+
+    app.handle_settings_action(
+        &ctx,
+        SettingsAction::SaveSyncBaseUrl("https://saved.example.com/".to_string()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app
+        .sync_settings_task
+        .as_ref()
+        .is_some_and(|task| !task.is_finished())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "SaveSyncBaseUrl task did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(!app.settings_state.sync_base_url_dirty);
+    let meta = app.core.db().get_or_create_sync_meta(&scope).unwrap();
+    assert_eq!(
+        meta.sync_base_url.as_deref(),
+        Some("https://saved.example.com")
+    );
+
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn community_command_navigates_and_handles_stream_events_without_duplicate_seq() {
+    let (mut app, dir, ctx) = test_app();
+    app.execute_command(&ctx, "COMMUNITY");
+    assert_eq!(app.active_view, ViewId::Community);
+
+    let msg_a = orca_core::community::CommunityRoomMessage {
+        room_slug: "crypto".to_string(),
+        seq: 1,
+        id: "00000000-0000-4000-8000-000000000010".to_string(),
+        author_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        author_name: None,
+        author_avatar_url: None,
+        reply_to: None,
+        body: "First room message".to_string(),
+        created_at_ms: 1_700_000_000_001,
+        news_card: None,
+    };
+    let msg_b = orca_core::community::CommunityRoomMessage {
+        seq: 2,
+        id: "00000000-0000-4000-8000-000000000011".to_string(),
+        body: "Second room message".to_string(),
+        ..msg_a.clone()
+    };
+    app.community_view.active_room = "crypto".to_string();
+    app.core.emit(CoreEvent::CommunityRoomStreamBatch {
+        room: "crypto".to_string(),
+        messages: vec![msg_a.clone(), msg_b.clone()],
+    });
+    app.core.emit(CoreEvent::CommunityRoomMessagePosted(msg_a));
+    app.drain_backend();
+    let stored = app.community_view.room_messages.get("crypto").unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].seq, 1);
+    assert_eq!(stored[1].seq, 2);
 
     app.core.shutdown();
     let _ = std::fs::remove_dir_all(dir);

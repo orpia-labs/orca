@@ -171,7 +171,65 @@ impl OrcaApp {
         let json = self.chart_panel.export_drawings_json()?;
         self.core
             .db()
-            .save_egui_drawings_json(&self.active_symbol, &json)
+            .save_egui_drawings_json(&self.active_symbol, &json)?;
+        #[cfg(not(test))]
+        if let Some((base_url, token)) = self.community_session() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+                let symbol = self.active_symbol.clone();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                self.core.spawn(async move {
+                    if let Ok(client) = orca_core::sync::client::SyncHttpClient::new(
+                        &base_url,
+                        &token,
+                        "orca-desktop",
+                    ) {
+                        let _ = client.put_chart_drawings(&symbol, &value, now_ms).await;
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn fetch_remote_alpha_drawings(&self, symbol: &str) {
+        #[cfg(not(test))]
+        if let Some((base_url, token)) = self.community_session() {
+            let sym = symbol.trim().to_ascii_uppercase();
+            if sym.is_empty() {
+                return;
+            }
+            let local_updated_at_ms = self
+                .core
+                .db()
+                .load_egui_drawings_with_updated_at(&sym)
+                .ok()
+                .flatten()
+                .map(|(_, ts)| ts)
+                .unwrap_or(0);
+            let events = self.core.event_sink();
+            self.core.spawn(async move {
+                let Ok(client) =
+                    orca_core::sync::client::SyncHttpClient::new(&base_url, &token, "orca-desktop")
+                else {
+                    return;
+                };
+                if let Ok(dto) = client.get_chart_drawings(&sym).await {
+                    if dto.exists && dto.updated_at_ms > local_updated_at_ms {
+                        if let Some(val) = dto.drawings_json {
+                            if let Ok(drawings_json) = serde_json::to_string(&val) {
+                                events.emit(CoreEvent::ChartDrawingsSynced {
+                                    symbol: sym,
+                                    drawings_json,
+                                    updated_at_ms: dto.updated_at_ms,
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = symbol;
     }
 
     pub(super) fn persist_candle_cache(

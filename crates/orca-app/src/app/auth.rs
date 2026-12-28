@@ -271,6 +271,8 @@ impl OrcaApp {
         (self.vault_ui_tx, self.vault_ui_rx) = std::sync::mpsc::channel();
         self.settings_state.clear_vault_secrets_and_display();
         self.settings_state.sync_base_url_draft.clear();
+        self.core.stop_community_room_stream();
+        self.community_view.clear_account_data();
 
         let sync = Arc::clone(self.core.sync());
         self.queue_sync_settings_work(move || {

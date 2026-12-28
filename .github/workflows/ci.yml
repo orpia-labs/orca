@@ -98,4 +98,4 @@ jobs:
           bun-version: latest
 
       - name: Release automation script tests
-        run: bun test scripts/release-bump.test.ts scripts/generate-release-manifest.test.ts
+        run: bun test scripts/release-bump.test.ts scripts/generate-release-manifest.test.ts scripts/workflow-security.test.ts

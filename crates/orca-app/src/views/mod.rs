@@ -1,6 +1,7 @@
 pub mod alpha;
 pub mod auth_screen;
 pub mod command_palette;
+pub mod community;
 pub mod detached;
 pub mod econ;
 pub mod global_map;

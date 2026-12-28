@@ -261,6 +261,21 @@ impl OrcaApp {
                     );
                     self.enqueue_daily_change_targets();
                 }
+                CoreEvent::ChartDrawingsSynced {
+                    symbol,
+                    drawings_json,
+                    updated_at_ms: _,
+                } => {
+                    let _ = self
+                        .core
+                        .db()
+                        .save_egui_drawings_json(&symbol, &drawings_json);
+                    if symbol.eq_ignore_ascii_case(&self.active_symbol) {
+                        let _ = self
+                            .chart_panel
+                            .import_drawings_json_and_heal(&drawings_json);
+                    }
+                }
                 CoreEvent::Error(err) => {
                     self.auth_busy = false;
                     self.auth_login_cancel = None;
@@ -489,6 +504,44 @@ impl OrcaApp {
                         self.apply_ai_chart_command_for_slot(slot, command);
                     }
                 }
+                CoreEvent::AiPromptSaved { run_id, message } => {
+                    if run_id == self.alpha_ai.active_run_id {
+                        self.alpha_ai.selected_thread = Some(message.thread_id.clone());
+                        self.alpha_ai.messages.push(*message);
+                        self.alpha_ai.pending_attachments.clear();
+                        self.alpha_ai.status_line = Some(format!(
+                            "Connecting to {}…",
+                            self.settings_state.ai_config.model
+                        ));
+                        self.alpha_ai.refresh_pending = true;
+                    }
+                }
+                CoreEvent::AiPromptSaveFailed { run_id, prompt } => {
+                    if run_id == self.alpha_ai.active_run_id {
+                        self.alpha_ai.is_busy = false;
+                        self.alpha_ai.status_line = None;
+                        self.alpha_ai.cancel_flag = None;
+                        self.alpha_ai.input = prompt;
+                        self.alpha_ai.thread_error = Some(
+                            "Could not save the message locally. It was not sent to the provider."
+                                .into(),
+                        );
+                    }
+                }
+                CoreEvent::AiReplySaveFinished {
+                    run_id,
+                    message_id,
+                    saved,
+                } => {
+                    if run_id == self.alpha_ai.active_run_id {
+                        self.alpha_ai.saving_reply = false;
+                        if !saved {
+                            self.alpha_ai.unsaved_replies.insert(message_id);
+                            self.alpha_ai.thread_error = Some("This reply could not be saved. Copy it before leaving this conversation.".into());
+                        }
+                        self.alpha_ai.refresh_pending = true;
+                    }
+                }
                 CoreEvent::AiAgentCompleted {
                     run_id,
                     content,
@@ -707,17 +760,158 @@ impl OrcaApp {
                 CoreEvent::SyncSettingsApplied { keys } => {
                     self.reload_allowlisted_settings_from_db(&keys);
                 }
-                CoreEvent::AiThreadsUpdated => {
-                    if self.alpha_ai.loaded_scope.is_some() && !self.alpha_ai.is_busy && !self.alpha_ai.loading_thread {
-                        self.request_ai_threads(self.alpha_ai.selected_thread.clone(), false, None);
+                CoreEvent::AiThreadsUpdated => self.alpha_ai.refresh_pending = true,
+                CoreEvent::AiMediaReady { media_id, path } => {
+                    self.register_ai_media_ready(media_id, path)
+                }
+                CoreEvent::CommunityIdeasLoaded {
+                    ideas,
+                    bookmarks_only,
+                } => {
+                    self.community_view.loading = false;
+                    self.community_view.last_error = None;
+                    if bookmarks_only {
+                        self.community_view.bookmarks = ideas;
+                    } else {
+                        self.community_view.ideas = ideas;
+                    }
+                    self.request_missing_community_media();
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityIdeaPublished(idea) => {
+                    self.community_view.loading = false;
+                    self.community_view.cancel_composer();
+                    self.community_view.scroll_to_top_requested = true;
+                    self.community_view.ideas.retain(|i| i.id != idea.id);
+                    self.community_view.ideas.insert(0, idea);
+                    self.community_view.status_notice =
+                        Some("Idea published to Community.".to_string());
+                    self.request_missing_community_media();
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityIdeaUpdated(idea) => {
+                    self.community_view.loading = false;
+                    self.community_view.cancel_composer();
+                    for item in &mut self.community_view.ideas {
+                        if item.id == idea.id {
+                            *item = idea.clone();
+                        }
+                    }
+                    for item in &mut self.community_view.bookmarks {
+                        if item.id == idea.id {
+                            *item = idea.clone();
+                        }
+                    }
+                    self.community_view.status_notice = Some("Idea updated.".to_string());
+                    self.request_missing_community_media();
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityIdeaDeleted(idea_id) => {
+                    self.community_view.loading = false;
+                    self.community_view.ideas.retain(|i| i.id != idea_id);
+                    self.community_view.bookmarks.retain(|i| i.id != idea_id);
+                    self.community_view.comments_by_idea.remove(&idea_id);
+                    self.community_view.summaries_by_idea.remove(&idea_id);
+                    if self.community_view.selected_idea_id.as_deref() == Some(idea_id.as_str()) {
+                        self.community_view.selected_idea_id = None;
+                    }
+                    if self
+                        .community_view
+                        .delete_confirm_idea
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &idea_id)
+                    {
+                        self.community_view.delete_confirm_idea = None;
+                    }
+                    if self.community_view.editing_idea_id.as_deref() == Some(idea_id.as_str()) {
+                        self.community_view.cancel_composer();
+                    }
+                    self.community_view.status_notice = Some("Idea deleted.".to_string());
+                }
+                CoreEvent::CommunityMediaLoaded { media_id, bytes } => {
+                    self.community_view.media_loading.remove(&media_id);
+                    match bytes {
+                        Ok(raw) => match crate::app::views::decode_community_image(&raw) {
+                            Ok(img) => {
+                                self.community_view.media_errors.remove(&media_id);
+                                self.community_view
+                                    .pending_media_images
+                                    .insert(media_id, img);
+                            }
+                            Err(err) => {
+                                self.community_view.media_errors.insert(media_id, err);
+                            }
+                        },
+                        Err(err) => {
+                            self.community_view.media_errors.insert(media_id, err);
+                        }
                     }
                 }
-                CoreEvent::AiMediaReady { media_id, path } => self.register_ai_media_ready(media_id, path),
+                CoreEvent::CommunityCommentsLoaded {
+                    idea_id,
+                    comments,
+                    summary,
+                } => {
+                    self.community_view.comments_by_idea.insert(idea_id.clone(), comments);
+                    if let Some(summary) = summary {
+                        self.community_view.summaries_by_idea.insert(idea_id, summary);
+                    }
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityCommentPosted(comment) => {
+                    let list = self
+                        .community_view
+                        .comments_by_idea
+                        .entry(comment.idea_id.clone())
+                        .or_default();
+                    if !list.iter().any(|existing| existing.id == comment.id) {
+                        list.push(comment);
+                    }
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityReactionUpdated { idea_id, summary } => {
+                    self.community_view.summaries_by_idea.insert(idea_id, summary);
+                }
+                CoreEvent::CommunityRoomMessagesLoaded { room, messages } => {
+                    self.community_view.loading = false;
+                    self.community_view.merge_room_messages(&room, messages);
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityRoomMessagePosted(message) => {
+                    self.community_view
+                        .merge_room_messages(&message.room_slug.clone(), vec![message]);
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityRoomStreamBatch { room, messages } => {
+                    self.community_view.merge_room_messages(&room, messages);
+                    self.request_missing_community_avatars();
+                }
+                CoreEvent::CommunityRoomStreamStatus { room, state } => {
+                    if self.community_view.active_room == room {
+                        self.community_view.room_stream_state = state;
+                    }
+                }
+                CoreEvent::CommunityNotice(msg) => {
+                    self.community_view.status_notice = Some(msg);
+                }
+                CoreEvent::CommunityError(err) => {
+                    self.community_view.loading = false;
+                    self.community_view.last_error = Some(err);
+                }
             }
         }
 
         self.drain_vault_ui_messages();
         self.drain_ai_threads();
+        if self.alpha_ai.refresh_pending
+            && self.alpha_ai.loaded_scope.is_some()
+            && !self.alpha_ai.is_busy
+            && !self.alpha_ai.loading_thread
+            && !self.alpha_ai.saving_reply
+        {
+            self.alpha_ai.refresh_pending = false;
+            self.request_ai_threads(self.alpha_ai.selected_thread.clone(), false, None);
+        }
 
         if let StartupUpdateGate::Checking { started_at } = self.startup_update_gate {
             if started_at.elapsed() >= STARTUP_UPDATE_CHECK_TIMEOUT {
@@ -856,8 +1050,13 @@ impl OrcaApp {
         let tx = self.vault_ui_tx.clone();
         let repaint = Arc::clone(&self.repaint);
         self.queue_sync_settings_work(move || {
-            fn load_json<T: serde::de::DeserializeOwned + Default>(db: &orca_core::Database, key: &str) -> T {
-                db.get_setting(key).ok().flatten()
+            fn load_json<T: serde::de::DeserializeOwned + Default>(
+                db: &orca_core::Database,
+                key: &str,
+            ) -> T {
+                db.get_setting(key)
+                    .ok()
+                    .flatten()
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default()
             }
@@ -867,8 +1066,14 @@ impl OrcaApp {
             let has_surface = has_key(crate::theme::DARK_SURFACE_STORAGE_KEY);
             let theme = (has_theme || has_surface).then(|| OrcaTheme::load_from_db(&db));
             let projection = SyncedSettingsProjection {
-                theme_preference: theme.as_ref().filter(|_| has_theme).map(OrcaTheme::preference),
-                dark_surface: theme.as_ref().filter(|_| has_surface).map(OrcaTheme::dark_surface),
+                theme_preference: theme
+                    .as_ref()
+                    .filter(|_| has_theme)
+                    .map(OrcaTheme::preference),
+                dark_surface: theme
+                    .as_ref()
+                    .filter(|_| has_surface)
+                    .map(OrcaTheme::dark_surface),
                 audio: has_key(AUDIO_CONFIG_KEY).then(|| load_json(&db, AUDIO_CONFIG_KEY)),
                 locale: has_key(NEWS_LOCALE_KEY).then(|| load_json(&db, NEWS_LOCALE_KEY)),
                 discord: has_key(DISCORD_RPC_KEY).then(|| load_json(&db, DISCORD_RPC_KEY)),
@@ -883,13 +1088,20 @@ impl OrcaApp {
                     );
                     #[cfg(test)]
                     let config = (
-                        orca_core::ai_agent::load_effective_ai_config_with(raw.as_deref(), None, None),
+                        orca_core::ai_agent::load_effective_ai_config_with(
+                            raw.as_deref(),
+                            None,
+                            None,
+                        ),
                         None,
                     );
                     config
                 }),
             };
-            let _ = tx.send((scope, VaultUiMessage::SettingsReloaded(Box::new(projection), revisions)));
+            let _ = tx.send((
+                scope,
+                VaultUiMessage::SettingsReloaded(Box::new(projection), revisions),
+            ));
             repaint();
         });
     }
@@ -911,12 +1123,17 @@ impl OrcaApp {
                 VaultUiMessage::SettingsReloaded(projection, revisions) => {
                     let revisions_now = &self.sync_setting_revisions;
                     let unchanged = |key: &str| revisions.get(key) == revisions_now.get(key);
-                    let preference = projection.theme_preference.filter(|_| unchanged(crate::theme::THEME_STORAGE_KEY));
-                    let surface = projection.dark_surface.filter(|_| unchanged(crate::theme::DARK_SURFACE_STORAGE_KEY));
+                    let preference = projection
+                        .theme_preference
+                        .filter(|_| unchanged(crate::theme::THEME_STORAGE_KEY));
+                    let surface = projection
+                        .dark_surface
+                        .filter(|_| unchanged(crate::theme::DARK_SURFACE_STORAGE_KEY));
                     let apply_audio = unchanged(AUDIO_CONFIG_KEY);
                     let apply_locale = unchanged(NEWS_LOCALE_KEY);
                     let apply_discord = unchanged(DISCORD_RPC_KEY);
-                    let apply_watchlist = unchanged(crate::views::watchlist_groups::WATCHLIST_GROUPS_KEY);
+                    let apply_watchlist =
+                        unchanged(crate::views::watchlist_groups::WATCHLIST_GROUPS_KEY);
                     let apply_ai = unchanged(AI_AGENT_CONFIG_KEY);
                     if let Some(preference) = preference {
                         self.theme.set_preference(preference);

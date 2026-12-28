@@ -231,6 +231,10 @@ pub struct OrcaApp {
         tokio::sync::mpsc::UnboundedSender<crate::views::monitor::thumbs::ThumbFetchOutcome>,
     auth_avatar_rx:
         tokio::sync::mpsc::UnboundedReceiver<crate::views::monitor::thumbs::ThumbFetchOutcome>,
+    community_avatar_tx:
+        tokio::sync::mpsc::UnboundedSender<crate::views::monitor::thumbs::ThumbFetchOutcome>,
+    community_avatar_rx:
+        tokio::sync::mpsc::UnboundedReceiver<crate::views::monitor::thumbs::ThumbFetchOutcome>,
     pub auth_checked: bool,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
@@ -323,6 +327,7 @@ pub struct OrcaApp {
     map_tile_rx: std::sync::mpsc::Receiver<(MapTileKey, Option<egui::ColorImage>)>,
     research_view: ResearchViewState,
     research_req_seq: u64,
+    pub(super) community_view: crate::views::community::CommunityViewState,
     show_inspector: bool,
     inspector_state: InspectorState,
     alpha_news_show_social: bool,
@@ -403,6 +408,7 @@ impl OrcaApp {
         symbol_search.set_recent_symbols(recent_symbols.clone());
         let terminal_geometry = WindowGeometryPrefs::load_from_db(core.db());
         let (auth_avatar_tx, auth_avatar_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (community_avatar_tx, community_avatar_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut chart_panel = OrcaChartPanel::new(&initial_symbol, &initial_tf, &theme);
         let initial_summary = match core.db().load_candle_cache(&initial_symbol, &initial_tf) {
             Ok(Some(cached)) if !cached.bars.is_empty() => {
@@ -520,6 +526,8 @@ impl OrcaApp {
             auth_avatar_tex: None,
             auth_avatar_tx,
             auth_avatar_rx,
+            community_avatar_tx,
+            community_avatar_rx,
             auth_checked: false,
             auth_busy: false,
             auth_error: None,
@@ -612,6 +620,7 @@ impl OrcaApp {
             map_tile_rx,
             research_view: ResearchViewState::default(),
             research_req_seq: 0,
+            community_view: crate::views::community::CommunityViewState::default(),
             show_inspector: false,
             inspector_state: InspectorState::default(),
             alpha_news_show_social: false,
@@ -655,7 +664,20 @@ impl OrcaApp {
                 self.stop_alpha_replay();
                 self.chart_panel.set_alpha_workspace(false);
             }
+            if self.active_view == ViewId::Community && view != ViewId::Community {
+                self.core.stop_community_room_stream();
+            }
             self.active_view = view;
+            if view == ViewId::Community && self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                if self.community_view.active_tab == crate::views::community::CommunityTab::Rooms {
+                    self.start_community_room(self.community_view.active_room.clone());
+                } else {
+                    self.refresh_community_ideas(
+                        None,
+                        self.community_view.active_tab == crate::views::community::CommunityTab::Bookmarks,
+                    );
+                }
+            }
             if view == ViewId::Alpha && self.auth.is_some() && !self.offline_preview {
                 let pending = self.alpha_split.visible_unloaded_fetch_requests();
                 if !pending.is_empty() {

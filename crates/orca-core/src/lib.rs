@@ -9,6 +9,7 @@ pub mod alert_delivery;
 pub mod audio;
 pub mod auth;
 pub mod chart_history;
+pub mod community;
 pub mod daily_change;
 pub mod db;
 pub mod discord_rpc;
@@ -113,6 +114,19 @@ pub enum CoreEvent {
         slot: Option<usize>,
         command: crate::ai_agent::AiChartCommand,
     },
+    AiPromptSaved {
+        run_id: u64,
+        message: Box<crate::ai_agent::AgentChatMessage>,
+    },
+    AiPromptSaveFailed {
+        run_id: u64,
+        prompt: String,
+    },
+    AiReplySaveFinished {
+        run_id: u64,
+        message_id: String,
+        saved: bool,
+    },
     AiAgentCompleted {
         run_id: u64,
         content: String,
@@ -154,6 +168,47 @@ pub enum CoreEvent {
     AiMediaReady {
         media_id: String,
         path: std::path::PathBuf,
+    },
+    CommunityIdeasLoaded {
+        ideas: Vec<community::CommunityIdea>,
+        bookmarks_only: bool,
+    },
+    CommunityIdeaPublished(community::CommunityIdea),
+    CommunityIdeaUpdated(community::CommunityIdea),
+    CommunityIdeaDeleted(String),
+    CommunityMediaLoaded {
+        media_id: String,
+        bytes: Result<Vec<u8>, String>,
+    },
+    CommunityCommentsLoaded {
+        idea_id: String,
+        comments: Vec<community::CommunityComment>,
+        summary: Option<community::IdeaReactionSummary>,
+    },
+    CommunityCommentPosted(community::CommunityComment),
+    CommunityReactionUpdated {
+        idea_id: String,
+        summary: community::IdeaReactionSummary,
+    },
+    CommunityRoomMessagesLoaded {
+        room: String,
+        messages: Vec<community::CommunityRoomMessage>,
+    },
+    CommunityRoomMessagePosted(community::CommunityRoomMessage),
+    CommunityRoomStreamBatch {
+        room: String,
+        messages: Vec<community::CommunityRoomMessage>,
+    },
+    CommunityRoomStreamStatus {
+        room: String,
+        state: community::CommunityStreamState,
+    },
+    CommunityNotice(String),
+    CommunityError(String),
+    ChartDrawingsSynced {
+        symbol: String,
+        drawings_json: String,
+        updated_at_ms: i64,
     },
     Error(String),
 }
@@ -245,6 +300,7 @@ pub struct CoreServices {
     discord: Arc<discord_rpc::DiscordRpc>,
     econ: Arc<econ::EconService>,
     sync: Arc<sync::SyncService>,
+    community_ws_cancel: Mutex<Option<Arc<AtomicBool>>>,
     events: EventSink,
 }
 
@@ -301,6 +357,7 @@ impl CoreServices {
             discord,
             econ,
             sync,
+            community_ws_cancel: Mutex::new(None),
             events,
         })
     }
@@ -406,6 +463,475 @@ impl CoreServices {
         &self.sync
     }
 
+    pub fn stop_community_room_stream(&self) {
+        let mut guard = match self.community_ws_cancel.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(flag) = guard.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn fetch_community_ideas(
+        &self,
+        base_url: String,
+        token: String,
+        symbol: Option<String>,
+        bookmarks_only: bool,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            let result = if bookmarks_only {
+                client.list_bookmarks(&base_url, &token, None, 50).await
+            } else {
+                client
+                    .list_ideas(&base_url, &token, symbol.as_deref(), None, 50)
+                    .await
+            };
+            match result {
+                Ok(ideas) => sink.emit(CoreEvent::CommunityIdeasLoaded {
+                    ideas,
+                    bookmarks_only,
+                }),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn publish_community_idea(
+        &self,
+        base_url: String,
+        token: String,
+        mut req: community::CreateIdeaRequest,
+        chart_snapshot: Option<(Vec<u8>, Option<orca_sync_protocol::dto::ChartSnapshotMeta>)>,
+    ) {
+        let sink = self.events.clone();
+        let cache_dir = self.paths.app_data_dir().join("cache").join("community-media");
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            if let Some((raw_bytes, chart_meta)) = chart_snapshot {
+                match client
+                    .upload_chart_snapshot(
+                        &base_url,
+                        &token,
+                        "orca-desktop-community",
+                        &raw_bytes,
+                        chart_meta,
+                    )
+                    .await
+                {
+                    Ok((media_id, norm_bytes)) => {
+                        let _ = std::fs::create_dir_all(&cache_dir);
+                        let cache_path = cache_dir.join(format!("{media_id}.img"));
+                        let _ = std::fs::write(&cache_path, &norm_bytes);
+                        req.chart_media_id = Some(media_id.clone());
+                        sink.emit(CoreEvent::CommunityMediaLoaded {
+                            media_id,
+                            bytes: Ok(norm_bytes),
+                        });
+                    }
+                    Err(err) => {
+                        sink.emit(CoreEvent::CommunityError(err));
+                        return;
+                    }
+                }
+            }
+            match client.create_idea(&base_url, &token, &req).await {
+                Ok(idea) => sink.emit(CoreEvent::CommunityIdeaPublished(idea)),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn update_community_idea(
+        &self,
+        base_url: String,
+        token: String,
+        idea_id: String,
+        mut req: community::UpdateIdeaRequest,
+        chart_snapshot: Option<(Vec<u8>, Option<orca_sync_protocol::dto::ChartSnapshotMeta>)>,
+    ) {
+        let sink = self.events.clone();
+        let cache_dir = self.paths.app_data_dir().join("cache").join("community-media");
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            if let Some((raw_bytes, chart_meta)) = chart_snapshot {
+                match client
+                    .upload_chart_snapshot(
+                        &base_url,
+                        &token,
+                        "orca-desktop-community",
+                        &raw_bytes,
+                        chart_meta,
+                    )
+                    .await
+                {
+                    Ok((media_id, norm_bytes)) => {
+                        let _ = std::fs::create_dir_all(&cache_dir);
+                        let cache_path = cache_dir.join(format!("{media_id}.img"));
+                        let _ = std::fs::write(&cache_path, &norm_bytes);
+                        req.chart_media_id = Some(media_id.clone());
+                        req.clear_chart_media = false;
+                        sink.emit(CoreEvent::CommunityMediaLoaded {
+                            media_id,
+                            bytes: Ok(norm_bytes),
+                        });
+                    }
+                    Err(err) => {
+                        sink.emit(CoreEvent::CommunityError(err));
+                        return;
+                    }
+                }
+            }
+            match client.update_idea(&base_url, &token, &idea_id, &req).await {
+                Ok(idea) => sink.emit(CoreEvent::CommunityIdeaUpdated(idea)),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn delete_community_idea(&self, base_url: String, token: String, idea_id: String) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            match community::CommunityClient::new()
+                .delete_idea(&base_url, &token, &idea_id)
+                .await
+            {
+                Ok(()) => sink.emit(CoreEvent::CommunityIdeaDeleted(idea_id)),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn fetch_community_media(&self, base_url: String, token: String, media_id: String) {
+        let sink = self.events.clone();
+        let cache_dir = self.paths.app_data_dir().join("cache").join("community-media");
+        self.spawn(async move {
+            let Ok(parsed) = uuid::Uuid::parse_str(media_id.trim()) else {
+                sink.emit(CoreEvent::CommunityMediaLoaded {
+                    media_id,
+                    bytes: Err("Invalid chart image identifier.".to_string()),
+                });
+                return;
+            };
+            let canonical_id = parsed.hyphenated().to_string();
+            let cache_path = cache_dir.join(format!("{canonical_id}.img"));
+            if let Ok(meta) = std::fs::metadata(&cache_path) {
+                if meta.is_file() && meta.len() <= orca_sync_protocol::MAX_MEDIA_BYTES as u64 {
+                    if let Ok(bytes) = std::fs::read(&cache_path) {
+                        sink.emit(CoreEvent::CommunityMediaLoaded {
+                            media_id,
+                            bytes: Ok(bytes),
+                        });
+                        return;
+                    }
+                }
+            }
+            match community::CommunityClient::new()
+                .download_chart_snapshot(&base_url, &token, "orca-desktop-community", &canonical_id)
+                .await
+            {
+                Ok(bytes) => {
+                    let _ = std::fs::create_dir_all(&cache_dir);
+                    let _ = std::fs::write(&cache_path, &bytes);
+                    sink.emit(CoreEvent::CommunityMediaLoaded {
+                        media_id,
+                        bytes: Ok(bytes),
+                    });
+                }
+                Err(err) => sink.emit(CoreEvent::CommunityMediaLoaded {
+                    media_id,
+                    bytes: Err(err),
+                }),
+            }
+        });
+    }
+
+    pub fn fetch_community_idea_detail(&self, base_url: String, token: String, idea_id: String) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            let comments = client
+                .list_comments(&base_url, &token, &idea_id, None, 100)
+                .await;
+            let summary = client
+                .get_reaction_summary(&base_url, &token, &idea_id)
+                .await
+                .ok();
+            match comments {
+                Ok(comments) => sink.emit(CoreEvent::CommunityCommentsLoaded {
+                    idea_id,
+                    comments,
+                    summary,
+                }),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn post_community_comment(
+        &self,
+        base_url: String,
+        token: String,
+        idea_id: String,
+        req: community::CreateCommentRequest,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            match community::CommunityClient::new()
+                .create_comment(&base_url, &token, &idea_id, &req)
+                .await
+            {
+                Ok(comment) => sink.emit(CoreEvent::CommunityCommentPosted(comment)),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn toggle_community_reaction(
+        &self,
+        base_url: String,
+        token: String,
+        idea_id: String,
+        enabled: bool,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            if let Err(err) = client
+                .set_reaction(&base_url, &token, &idea_id, enabled)
+                .await
+            {
+                sink.emit(CoreEvent::CommunityError(err));
+                return;
+            }
+            match client
+                .get_reaction_summary(&base_url, &token, &idea_id)
+                .await
+            {
+                Ok(summary) => sink.emit(CoreEvent::CommunityReactionUpdated { idea_id, summary }),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn toggle_community_bookmark(
+        &self,
+        base_url: String,
+        token: String,
+        idea_id: String,
+        enabled: bool,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            if let Err(err) = client
+                .set_bookmark(&base_url, &token, &idea_id, enabled)
+                .await
+            {
+                sink.emit(CoreEvent::CommunityError(err));
+                return;
+            }
+            match client
+                .get_reaction_summary(&base_url, &token, &idea_id)
+                .await
+            {
+                Ok(summary) => sink.emit(CoreEvent::CommunityReactionUpdated { idea_id, summary }),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn fetch_community_room_messages(
+        &self,
+        base_url: String,
+        token: String,
+        room: String,
+        after: Option<i64>,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            match community::CommunityClient::new()
+                .list_room_messages(&base_url, &token, &room, after, 50)
+                .await
+            {
+                Ok(messages) => {
+                    sink.emit(CoreEvent::CommunityRoomMessagesLoaded { room, messages })
+                }
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn post_community_room_message(
+        &self,
+        base_url: String,
+        token: String,
+        room: String,
+        req: community::PostRoomMessageRequest,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            match community::CommunityClient::new()
+                .post_room_message(&base_url, &token, &room, &req)
+                .await
+            {
+                Ok(msg) => sink.emit(CoreEvent::CommunityRoomMessagePosted(msg)),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn connect_community_room_stream(
+        &self,
+        base_url: String,
+        token: String,
+        room: String,
+        after: Option<i64>,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = match self.community_ws_cancel.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(prev) = guard.replace(Arc::clone(&stop)) {
+                prev.store(true, Ordering::SeqCst);
+            }
+        }
+        let global_cancel = Arc::clone(&self.cancel);
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let client = community::CommunityClient::new();
+            let mut cursor = after;
+            let mut backoff_ms = 500u64;
+            while !stop.load(Ordering::SeqCst) && !global_cancel.load(Ordering::SeqCst) {
+                sink.emit(CoreEvent::CommunityRoomStreamStatus {
+                    room: room.clone(),
+                    state: community::CommunityStreamState::Connecting,
+                });
+                match client
+                    .connect_room_ws(&base_url, &token, &room, cursor)
+                    .await
+                {
+                    Ok(mut stream) => {
+                        backoff_ms = 500;
+                        sink.emit(CoreEvent::CommunityRoomStreamStatus {
+                            room: room.clone(),
+                            state: community::CommunityStreamState::Live,
+                        });
+                        loop {
+                            if stop.load(Ordering::SeqCst) || global_cancel.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let next = tokio::time::timeout(
+                                Duration::from_millis(500),
+                                community::CommunityClient::read_room_ws_batch(&mut stream),
+                            )
+                            .await;
+                            match next {
+                                Ok(Ok(Some(batch))) => {
+                                    if let Some(last) = batch.last() {
+                                        cursor = Some(last.seq);
+                                    }
+                                    if !batch.is_empty() {
+                                        sink.emit(CoreEvent::CommunityRoomStreamBatch {
+                                            room: room.clone(),
+                                            messages: batch,
+                                        });
+                                    }
+                                }
+                                Ok(Ok(None)) => break,
+                                Ok(Err(err)) => {
+                                    if !stop.load(Ordering::SeqCst) {
+                                        sink.emit(CoreEvent::CommunityRoomStreamStatus {
+                                            room: room.clone(),
+                                            state: community::CommunityStreamState::Error(err),
+                                        });
+                                    }
+                                    break;
+                                }
+                                Err(_) => continue,
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if stop.load(Ordering::SeqCst) || global_cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        sink.emit(CoreEvent::CommunityRoomStreamStatus {
+                            room: room.clone(),
+                            state: community::CommunityStreamState::Error(err),
+                        });
+                    }
+                }
+                let mut waited = 0u64;
+                while waited < backoff_ms
+                    && !stop.load(Ordering::SeqCst)
+                    && !global_cancel.load(Ordering::SeqCst)
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    waited += 100;
+                }
+                backoff_ms = (backoff_ms * 2).min(5_000);
+            }
+            if !stop.load(Ordering::SeqCst) {
+                sink.emit(CoreEvent::CommunityRoomStreamStatus {
+                    room,
+                    state: community::CommunityStreamState::Disconnected,
+                });
+            }
+        });
+    }
+
+    pub fn report_community_content(
+        &self,
+        base_url: String,
+        token: String,
+        req: community::ReportRequest,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            match community::CommunityClient::new()
+                .report_content(&base_url, &token, &req)
+                .await
+            {
+                Ok(()) => sink.emit(CoreEvent::CommunityNotice(
+                    "Report submitted for moderation review.".to_string(),
+                )),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
+    pub fn set_community_relationship(
+        &self,
+        base_url: String,
+        token: String,
+        target_user_id: String,
+        action: community::RelationshipAction,
+        enabled: bool,
+    ) {
+        let sink = self.events.clone();
+        self.spawn(async move {
+            let label = match (action, enabled) {
+                (community::RelationshipAction::Block, true) => "User blocked.",
+                (community::RelationshipAction::Block, false) => "User unblocked.",
+                (community::RelationshipAction::Mute, true) => "User muted.",
+                (community::RelationshipAction::Mute, false) => "User unmuted.",
+            };
+            match community::CommunityClient::new()
+                .set_relationship(&base_url, &token, &target_user_id, action, enabled)
+                .await
+            {
+                Ok(()) => sink.emit(CoreEvent::CommunityNotice(label.to_string())),
+                Err(err) => sink.emit(CoreEvent::CommunityError(err)),
+            }
+        });
+    }
+
     /// Drains all queued [`CoreEvent`] items in FIFO order.
     pub fn drain_events(&self) -> Vec<CoreEvent> {
         self.events.drain()
@@ -423,6 +949,7 @@ impl CoreServices {
         self.treasury.shutdown();
         self.discord.shutdown();
         self.econ.shutdown();
+        self.stop_community_room_stream();
         self.sync.shutdown();
 
         let runtime = {

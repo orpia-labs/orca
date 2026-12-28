@@ -283,6 +283,9 @@ pub struct AiAgentPanelState {
     pub selected_thread: Option<String>,
     pub loaded_scope: Option<String>,
     pub loading_thread: bool,
+    pub refresh_pending: bool,
+    pub saving_reply: bool,
+    pub unsaved_replies: HashSet<String>,
     pub thread_request: u64,
     pub confirm_delete: bool,
     pub thread_error: Option<String>,
@@ -473,7 +476,12 @@ pub fn render_ai_agent_panel(
 ) -> Option<AiAgentPanelAction> {
     let mut action = None;
     if !state.is_busy && !state.loading_thread && ui.rect_contains_pointer(ui.max_rect()) {
-        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|file| file.path().to_path_buf())) {
+        if let Some(path) = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .first()
+                .map(|file| file.path().to_path_buf())
+        }) {
             action = Some(AiAgentPanelAction::AttachImagePath(path));
         }
     }
@@ -527,14 +535,15 @@ pub fn render_ai_agent_panel(
         if model_resp.clicked() {
             action = Some(AiAgentPanelAction::OpenSettings);
         }
-
     });
 
     ui.horizontal_wrapped(|ui| {
-        let enabled = !state.loading_thread && !state.is_busy;
-        let subject = state.selected_thread.as_ref().and_then(|id| {
-            state.threads.iter().find(|thread| &thread.id == id)
-        }).map(|thread| thread.title.chars().take(24).collect::<String>())
+        let enabled = !state.loading_thread && !state.is_busy && !state.saving_reply;
+        let subject = state
+            .selected_thread
+            .as_ref()
+            .and_then(|id| state.threads.iter().find(|thread| &thread.id == id))
+            .map(|thread| thread.title.chars().take(24).collect::<String>())
             .unwrap_or_else(|| "No conversation selected".to_owned());
         ui.add_enabled_ui(enabled, |ui| {
             egui::ComboBox::from_id_salt("ai-conversation-picker")
@@ -551,7 +560,9 @@ pub fn render_ai_agent_panel(
             if ui.add(pill_btn(theme, "New thread", false)).clicked() {
                 action = Some(AiAgentPanelAction::NewThread);
             }
-            if state.selected_thread.is_some() && ui.add(pill_btn(theme, "Delete thread", false)).clicked() {
+            if state.selected_thread.is_some()
+                && ui.add(pill_btn(theme, "Delete thread", false)).clicked()
+            {
                 state.confirm_delete = true;
             }
         });
@@ -772,7 +783,11 @@ pub fn render_ai_agent_panel(
     ui.painter().rect_filled(sep_rect, 0.0, theme.line_2());
     ui.add_space(4.0);
 
-    let attachment_space = if state.pending_attachments.is_empty() { 26.0 } else { 104.0 };
+    let attachment_space = if state.pending_attachments.is_empty() {
+        26.0
+    } else {
+        104.0
+    };
     let scroll_h = (ui.available_height() - 36.0 - attachment_space).max(40.0);
     egui::ScrollArea::vertical()
         .id_salt("alpha_ai_sidebar_scroll")
@@ -1016,26 +1031,45 @@ pub fn render_ai_agent_panel(
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!state.is_busy && !state.loading_thread, Button::new("Attach chart snapshot")).clicked() {
+        if ui
+            .add_enabled(
+                !state.is_busy && !state.loading_thread,
+                Button::new("Attach chart snapshot"),
+            )
+            .clicked()
+        {
             action = Some(AiAgentPanelAction::AttachChartSnapshot);
         }
-        ui.label(if state.media_loading > 0 { "Preparing image…" } else { "Drop an image here" });
+        ui.label(if state.media_loading > 0 {
+            "Preparing image…"
+        } else {
+            "Drop an image here"
+        });
     });
     if !state.pending_attachments.is_empty() {
-        egui::ScrollArea::horizontal().id_salt("ai-pending-images").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for item in &state.pending_attachments {
-                    ui.vertical(|ui| {
-                        if image_preview_button(ui, &state.media_textures, &item.dto) {
-                            action = Some(AiAgentPanelAction::OpenImageLightbox(item.dto.media_id.clone()));
-                        }
-                        if ui.add_enabled(!state.is_busy, Button::new("Remove")).clicked() {
-                            action = Some(AiAgentPanelAction::RemovePendingAttachment(item.dto.media_id.clone()));
-                        }
-                    });
-                }
+        egui::ScrollArea::horizontal()
+            .id_salt("ai-pending-images")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for item in &state.pending_attachments {
+                        ui.vertical(|ui| {
+                            if image_preview_button(ui, &state.media_textures, &item.dto) {
+                                action = Some(AiAgentPanelAction::OpenImageLightbox(
+                                    item.dto.media_id.clone(),
+                                ));
+                            }
+                            if ui
+                                .add_enabled(!state.is_busy, Button::new("Remove"))
+                                .clicked()
+                            {
+                                action = Some(AiAgentPanelAction::RemovePendingAttachment(
+                                    item.dto.media_id.clone(),
+                                ));
+                            }
+                        });
+                    }
+                });
             });
-        });
     }
 
     ui.horizontal(|ui| {
@@ -1050,7 +1084,7 @@ pub fn render_ai_agent_panel(
         } else {
             format!("Ask about {active_symbol} ({tf_display})...")
         };
-        let ready = !state.is_busy && !state.loading_thread && state.media_loading == 0;
+        let ready = !state.is_busy && !state.loading_thread && !state.saving_reply && state.media_loading == 0;
         let resp = ui.add_enabled(
             ready,
             TextEdit::singleline(&mut state.input)
@@ -1087,7 +1121,9 @@ pub fn render_ai_agent_panel(
             .corner_radius(CornerRadius::same(2))
             .min_size(vec2(btn_w, 26.0));
             let has_prompt = !state.input.trim().is_empty();
-            if ui.add_enabled(ready && has_prompt, send_btn).clicked() || (ready && has_prompt && enter) {
+            if ui.add_enabled(ready && has_prompt, send_btn).clicked()
+                || (ready && has_prompt && enter)
+            {
                 let text = std::mem::take(&mut state.input);
                 action = Some(AiAgentPanelAction::SendPrompt(text));
             }
@@ -1102,8 +1138,11 @@ pub fn render_ai_agent_panel(
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
-                Frame::NONE.fill(theme.panel()).stroke(Stroke::new(1.0, theme.line()))
-                    .inner_margin(Margin::same(12)).show(ui, |ui| {
+                Frame::NONE
+                    .fill(theme.panel())
+                    .stroke(Stroke::new(1.0, theme.line()))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.strong("Image attachment");
                             close_button = ui.button("Close").clicked();
@@ -1111,14 +1150,20 @@ pub fn render_ai_agent_panel(
                         if let Some(tex) = state.media_textures.get(id) {
                             let size = tex.size_vec2();
                             let scale = (viewport.width() * 0.85 / size.x)
-                                .min(viewport.height() * 0.77 / size.y).min(1.0);
-                            ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size * scale)));
+                                .min(viewport.height() * 0.77 / size.y)
+                                .min(1.0);
+                            ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(
+                                tex.id(),
+                                size * scale,
+                            )));
                         } else {
                             ui.label("Image is not available on this device yet.");
                         }
                     });
             });
-        if close_key || close_button { action = Some(AiAgentPanelAction::CloseImageLightbox); }
+        if close_key || close_button {
+            action = Some(AiAgentPanelAction::CloseImageLightbox);
+        }
     }
     action
 }
@@ -1128,12 +1173,19 @@ fn image_preview_button(
     textures: &HashMap<String, egui::TextureHandle>,
     attachment: &orca_sync_protocol::dto::ChatAttachmentDto,
 ) -> bool {
-    let name = attachment.file_name.as_deref().unwrap_or("Image attachment");
+    let name = attachment
+        .file_name
+        .as_deref()
+        .unwrap_or("Image attachment");
     if let Some(tex) = textures.get(&attachment.media_id) {
         let size = tex.size_vec2();
         let scale = (100.0 / size.x).min(52.0 / size.y).min(1.0);
-        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size * scale)).sense(Sense::click()))
-            .on_hover_text(name).clicked()
+        ui.add(
+            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size * scale))
+                .sense(Sense::click()),
+        )
+        .on_hover_text(name)
+        .clicked()
     } else {
         ui.button("View image").on_hover_text(name).clicked()
     }
@@ -1391,9 +1443,9 @@ mod tests {
                         );
                         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
                         body_ui.set_max_width(body_rect.width().max(1.0));
-                        Frame::NONE
-                            .inner_margin(Margin::symmetric(8, 6))
-                            .show(&mut body_ui, |ui| {
+                        Frame::NONE.inner_margin(Margin::symmetric(8, 6)).show(
+                            &mut body_ui,
+                            |ui| {
                                 let inner_w = ui.available_width().max(1.0);
                                 ui.set_max_width(inner_w);
                                 let _ = render_ai_agent_panel(
@@ -1406,7 +1458,8 @@ mod tests {
                                     "1x1",
                                     &[],
                                 );
-                            });
+                            },
+                        );
                     })
                     .response
                     .rect;

@@ -1768,6 +1768,12 @@ fn render_cloud_sync_and_vault_card(
             });
             if let Some(err) = &state.sync_base_url_error {
                 ui.label(RichText::new(err).size(10.0).color(theme.down()));
+            } else if state.sync_base_url_dirty {
+                ui.label(
+                    RichText::new("Unsaved URL edit — click SAVE URL to reconnect sync.")
+                        .size(9.5)
+                        .color(theme.muted()),
+                );
             }
 
             ui.add_space(4.0);

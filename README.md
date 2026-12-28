@@ -67,6 +67,7 @@ ORCA Enterprise compiles to a standalone native desktop binary (`orca-app`) with
 | `F5` / `Ctrl+5` | **News** | Institutional news wire with in-app article reader and auto-translation alongside an X / Twitter feed with an in-app media lightbox |
 | `F6` / `Ctrl+6` | **System Log** | Live terminal event stream and gateway diagnostics log |
 | `F7` / `Ctrl+7` / `Ctrl+,` | **Settings** | Theme presets (`Dark`, `Light`, `System`, `Obsidian`, `PitchBlack`), AI provider credentials, Discord Rich Presence, translation locale, and signed auto-updates |
+| `COMMUNITY` button / `COMMUNITY` command | **Community** | Authenticated TradingView-style Chart Ideas, threaded comments, reactions, bookmarks, live market rooms (`global-macro`, `crypto`, `forex-gold`, `idx`), report, mute, and block |
 
 ## Download and Installation (Windows x64)
 
@@ -97,6 +98,10 @@ cargo run --release --locked -p orca-core --example orca-release-verify -- sig O
 
 Requires Rust `1.95+` (edition 2021). Building Windows installers also uses NSIS (`makensis.exe`), and release manifest scripts use Bun.
 
+`orca-sync-protocol` is pinned to the public [`orpia-labs/orca-sync-protocol`](https://github.com/orpia-labs/orca-sync-protocol) repository. No private tokens or `wignn/pia-engine` access are required to build, test, or run CI/Release for ORCA Desktop (integration tests in `crates/orca-core/tests/sync_integration.rs` use an in-process test harness).
+
+The lean companion mobile client lives in the separate [`orpia-labs/orca-mobile`](https://github.com/orpia-labs/orca-mobile) repository.
+
 ```powershell
 # Run the desktop terminal
 cargo run --bin orca-app
@@ -113,5 +118,5 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-native-release.ps1 `
 Release automation script tests:
 
 ```powershell
-bun test scripts/release-bump.test.ts scripts/generate-release-manifest.test.ts
+bun test scripts/release-bump.test.ts scripts/generate-release-manifest.test.ts scripts/workflow-security.test.ts
 ```

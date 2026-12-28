@@ -72,6 +72,7 @@ pub(crate) enum Action {
     Replay,
     Save,
     Snapshot,
+    ShareToCommunity,
     Fullscreen,
     ToggleFootprint,
     ToggleSessionVp,
@@ -533,6 +534,14 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         if icon_button(ui, theme, icon, label, false, vec2(24.0, 22.0)).clicked() {
                             action = Some(next);
                         }
+                    }
+                    if ui
+                        .add(terminal_button(theme, "SHARE IDEA", false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Capture active chart with drawings and share to Community")
+                        .clicked()
+                    {
+                        action = Some(Action::ShareToCommunity);
                     }
                     if ui
                         .add(terminal_button(theme, "POP", false))

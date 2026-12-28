@@ -14,12 +14,13 @@ use orca_core::sync::{
 use orca_core::{CoreEvent, CoreServices, EventSink};
 use orca_sync_protocol::dto::{ChatAttachmentDto, VaultEntry, VaultPayload};
 use orca_sync_protocol::vault::{create_vault_envelope, unlock_with_passphrase};
-use orca_sync_server::auth::VerifiedUser;
-use orca_sync_server::config::{
-    AuthMode, ServerConfig, DEFAULT_MAX_CHANGELOG_ROWS, DEFAULT_RATE_LIMIT_GENERAL_PER_MIN,
+mod support;
+
+use support::sync_test_server::{
+    spawn_test_server, AuthMode, ServerConfig, TestServer, VerifiedUser,
+    DEFAULT_MAX_CHANGELOG_ROWS, DEFAULT_RATE_LIMIT_GENERAL_PER_MIN,
     DEFAULT_RATE_LIMIT_MEDIA_PER_MIN, DEFAULT_RATE_LIMIT_VAULT_PER_MIN,
 };
-use orca_sync_server::{spawn_test_server, TestServer};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -284,12 +285,16 @@ async fn test_vault_409_conflict_merges_and_converges() {
     let dev_a = TestDevice::new("dev-a-vault409", handle.clone());
     let dev_b = TestDevice::new("dev-b-vault409", handle);
 
-    dev_a
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
-    dev_b
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_a.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
+    dev_b.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
 
     wait_until(Duration::from_secs(5), "bootstrap complete", || {
         dev_a.sync.status().last_synced_at_ms.is_some()
@@ -333,7 +338,13 @@ async fn test_vault_409_conflict_merges_and_converges() {
     dev_a
         .sync
         .upsert_vault_entry(
-            make_entry("entry-1", "Primary Updated", "gpt-4.1-mini", "sk-entry1-v2", t0 + 100),
+            make_entry(
+                "entry-1",
+                "Primary Updated",
+                "gpt-4.1-mini",
+                "sk-entry1-v2",
+                t0 + 100,
+            ),
             true,
         )
         .await
@@ -413,12 +424,16 @@ async fn test_vault_rotated_dek_transitions_to_locked() {
     let dev_a = TestDevice::new("dev-a-rotdek", handle.clone());
     let dev_b = TestDevice::new("dev-b-rotdek", handle);
 
-    dev_a
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
-    dev_b
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_a.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
+    dev_b.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
 
     wait_until(Duration::from_secs(5), "bootstrap complete", || {
         dev_a.sync.status().last_synced_at_ms.is_some()
@@ -487,7 +502,13 @@ async fn test_vault_rotated_dek_transitions_to_locked() {
     let err = dev_b
         .sync
         .upsert_vault_entry(
-            make_entry("bad-1", "Should Fail", "gpt-4.1", "sk-should-not-write", now_ms()),
+            make_entry(
+                "bad-1",
+                "Should Fail",
+                "gpt-4.1",
+                "sk-should-not-write",
+                now_ms(),
+            ),
             false,
         )
         .await
@@ -514,7 +535,11 @@ async fn test_vault_rotated_dek_transitions_to_locked() {
         .await
         .expect("Device B unlocks vault 2");
     rotate_server_vault(&server, pass_3.clone(), vec![]).await;
-    dev_a.sync.unlock_vault_with_passphrase(pass_3.clone()).await.expect("Device A unlocks vault 3");
+    dev_a
+        .sync
+        .unlock_vault_with_passphrase(pass_3.clone())
+        .await
+        .expect("Device A unlocks vault 3");
     dev_a
         .sync
         .upsert_vault_entry(
@@ -527,7 +552,13 @@ async fn test_vault_rotated_dek_transitions_to_locked() {
     let err2 = dev_b
         .sync
         .upsert_vault_entry_from_cached(
-            make_entry("bad-2", "Bad Write", "gpt-4.1", "sk-should-not-write-2", now_ms()),
+            make_entry(
+                "bad-2",
+                "Bad Write",
+                "gpt-4.1",
+                "sk-should-not-write-2",
+                now_ms(),
+            ),
             false,
         )
         .await
@@ -566,17 +597,35 @@ async fn test_vault_rotated_dek_transitions_to_locked() {
 
     // Case 4: Real reset_remote_vault + setup_vault over WS reconciles to Locked on upsert attempt
     // even if WS Delete temporarily set NotInitialized before the new vault finished uploading.
-    dev_a.sync.unlock_vault_with_passphrase(pass_4.clone()).await.expect("Device A unlocks vault 4");
-    dev_a.sync.reset_remote_vault().await.expect("Device A resets vault 4");
+    dev_a
+        .sync
+        .unlock_vault_with_passphrase(pass_4.clone())
+        .await
+        .expect("Device A unlocks vault 4");
+    dev_a
+        .sync
+        .reset_remote_vault()
+        .await
+        .expect("Device A resets vault 4");
     wait_until(Duration::from_secs(5), "Device B sees delete", || {
         dev_b.sync.vault_state() == VaultState::NotInitialized
     })
     .await;
-    dev_a.sync.setup_vault(pass_1.clone(), false).await.expect("Device A creates vault 5");
+    dev_a
+        .sync
+        .setup_vault(pass_1.clone(), false)
+        .await
+        .expect("Device A creates vault 5");
     let err4 = dev_b
         .sync
         .upsert_vault_entry(
-            make_entry("bad-4", "Should Lock", "gpt-4.1", "sk-should-not-write-4", now_ms()),
+            make_entry(
+                "bad-4",
+                "Should Lock",
+                "gpt-4.1",
+                "sk-should-not-write-4",
+                now_ms(),
+            ),
             false,
         )
         .await
@@ -684,7 +733,8 @@ async fn test_offline_media_upload_blocks_dependent_message_until_committed() {
             .expect("normalized local path saved"),
     );
     assert!(dev_a_cached_path.starts_with(dev_a.paths.app_data_dir().join("sync_media")));
-    let dev_a_bytes = std::fs::read(&dev_a_cached_path).expect("read Device A cached normalized file");
+    let dev_a_bytes =
+        std::fs::read(&dev_a_cached_path).expect("read Device A cached normalized file");
     assert!(
         !dev_a_bytes
             .windows(b"should-be-stripped".len())
@@ -693,9 +743,11 @@ async fn test_offline_media_upload_blocks_dependent_message_until_committed() {
     );
 
     // Bring Device A online -> media_upload commits before ai_message posts (zero 409 media_not_ready).
-    dev_a
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_a.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
 
     wait_until(Duration::from_secs(5), "Device A outbox drained", || {
         dev_a.db.count_pending_outbox(&acct_a).unwrap_or(1) == 0
@@ -709,9 +761,11 @@ async fn test_offline_media_upload_blocks_dependent_message_until_committed() {
     assert_eq!(committed_atts[0].upload_state, "uploaded");
 
     // Device B comes online, receives thread/message, and fetches exact media bytes to cache.
-    dev_b
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_b.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
 
     wait_until(Duration::from_secs(5), "Device B receives message", || {
         dev_b
@@ -783,8 +837,11 @@ async fn test_sync_service_account_switch_no_leak() {
         .set_local_ai_provider(Some(local_provider_json.to_string()));
 
     // Sign in Account A, save watchlist, sanitized AI config, thread, and vault entry.
-    dev.sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "Account A bootstrap", || {
         dev.sync.status().last_synced_at_ms.is_some()
     })
@@ -832,7 +889,13 @@ async fn test_sync_service_account_switch_no_leak() {
         .expect("Alice creates vault");
     dev.sync
         .upsert_vault_entry(
-            make_entry("alice-key", "Alice Key", "gpt-4.1", "sk-alice-vault-key", ts),
+            make_entry(
+                "alice-key",
+                "Alice Key",
+                "gpt-4.1",
+                "sk-alice-vault-key",
+                ts,
+            ),
             true,
         )
         .await
@@ -871,8 +934,11 @@ async fn test_sync_service_account_switch_no_leak() {
     );
 
     // Sign in Account B -> zero Account A watchlists, prompts, threads, or AI keys.
-    dev.sync
-        .start_for_account(acct_b.clone(), "tok-user-b".into(), Some(server.base_url.clone()));
+    dev.sync.start_for_account(
+        acct_b.clone(),
+        "tok-user-b".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "Account B bootstrap", || {
         dev.sync.status().last_synced_at_ms.is_some()
     })
@@ -881,7 +947,10 @@ async fn test_sync_service_account_switch_no_leak() {
     assert_eq!(dev.sync.vault_state(), VaultState::NotInitialized);
     assert!(!dev.keystore.has_dek(&acct_b));
     assert!(!dev.keystore.has_active_entry(&acct_b));
-    assert_eq!(dev.db.get_setting("orca_watchlist_groups_v1").unwrap(), None);
+    assert_eq!(
+        dev.db.get_setting("orca_watchlist_groups_v1").unwrap(),
+        None
+    );
     assert_eq!(dev.db.get_setting("orca_ai_agent_config_v1").unwrap(), None);
     assert!(dev.db.list_ai_threads(&acct_b, true).unwrap().is_empty());
 
@@ -913,9 +982,11 @@ async fn test_first_sync_cloud_wins_and_ws_ignores_own_echo() {
     dev_a.sync.set_sync_base_url(&acct_a, None);
 
     // Device A publishes custom watchlist to cloud.
-    dev_a
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_a.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "Device A bootstrap", || {
         dev_a.sync.status().last_synced_at_ms.is_some()
     })
@@ -956,9 +1027,11 @@ async fn test_first_sync_cloud_wins_and_ws_ignores_own_echo() {
         })
         .unwrap();
 
-    dev_b
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_b.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "Device B bootstrap", || {
         dev_b.sync.status().last_synced_at_ms.is_some()
     })
@@ -1054,7 +1127,10 @@ async fn test_first_sync_cloud_wins_and_ws_ignores_own_echo() {
         Arc::new(|| {}),
     )
     .expect("CoreServices::new succeeds when signed out");
-    assert_eq!(services.sync().status().state, SyncConnectionState::Disabled);
+    assert_eq!(
+        services.sync().status().state,
+        SyncConnectionState::Disabled
+    );
     services.shutdown();
 
     server.shutdown().await;
@@ -1083,8 +1159,11 @@ async fn test_resign_in_projects_existing_account_settings_without_new_changes()
     dev.db.apply_account_settings_projection("local").unwrap();
 
     // First sign-in syncs Account A's watchlist.
-    dev.sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "initial bootstrap", || {
         dev.sync.status().last_synced_at_ms.is_some()
     })
@@ -1110,8 +1189,11 @@ async fn test_resign_in_projects_existing_account_settings_without_new_changes()
     // Shut down server so delta pull gets zero new changes, then re-sign in to Account A.
     // chart_settings must immediately project Account A's stored settings even while offline.
     server.shutdown().await;
-    dev.sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some("http://127.0.0.1:9".into()));
+    dev.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some("http://127.0.0.1:9".into()),
+    );
     assert_eq!(
         dev.db
             .get_setting("orca_watchlist_groups_v1")
@@ -1178,12 +1260,16 @@ async fn test_delta_pull_tolerates_pointer_only_vault_data_none() {
     let dev_a = TestDevice::new("dev-a-datanone", handle.clone());
     let dev_b = TestDevice::new("dev-b-datanone", handle);
 
-    dev_a
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
-    dev_b
-        .sync
-        .start_for_account(acct_a.clone(), "tok-user-a".into(), Some(server.base_url.clone()));
+    dev_a.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
+    dev_b.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some(server.base_url.clone()),
+    );
     wait_until(Duration::from_secs(5), "both devices bootstrapped", || {
         dev_a.sync.status().last_synced_at_ms.is_some()
             && dev_b.sync.status().last_synced_at_ms.is_some()
@@ -1233,6 +1319,120 @@ async fn test_delta_pull_tolerates_pointer_only_vault_data_none() {
     .await;
     assert_eq!(dev_b.sync.status().last_error, None);
     assert_eq!(dev_b.sync.vault_state(), VaultState::NotInitialized);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_first_account_seeds_local_settings_and_live_base_url_switch_reconnects() {
+    let server_dir = TempDirGuard::new("orca-sync-srv-seed-url");
+    let handle = tokio::runtime::Handle::current();
+    let acct_a = account_scope_for_email(Some("alice@orca.dev"));
+    let dev = TestDevice::new("dev-seed-url", handle);
+
+    let local_wl = r#"[{"name":"Local Seed","symbols":["BTCUSDT"]}]"#;
+    let local_ai = r#"{"baseUrl":"http://127.0.0.1:11434/v1","model":"local-llm","protocol":"chat","temperature":0.25,"customSystemPrompt":"Seeded prompt"}"#;
+    dev.db
+        .upsert_sync_kv(&StoredSyncKv {
+            account_scope: "local".into(),
+            key: "orca_watchlist_groups_v1".into(),
+            value_json: local_wl.into(),
+            updated_at_ms: 10,
+            server_version: 0,
+            server_seq: 0,
+        })
+        .unwrap();
+    dev.db
+        .upsert_sync_kv(&StoredSyncKv {
+            account_scope: "local".into(),
+            key: "orca_ai_agent_config_v1".into(),
+            value_json: local_ai.into(),
+            updated_at_ms: 10,
+            server_version: 0,
+            server_seq: 0,
+        })
+        .unwrap();
+    dev.db.apply_account_settings_projection("local").unwrap();
+
+    // Start against an unreachable fallback URL; first account retains "local" settings offline.
+    dev.sync.start_for_account(
+        acct_a.clone(),
+        "tok-user-a".into(),
+        Some("http://127.0.0.1:9".into()),
+    );
+    assert_eq!(
+        dev.db
+            .get_setting("orca_watchlist_groups_v1")
+            .unwrap()
+            .as_deref(),
+        Some(local_wl)
+    );
+
+    let server = start_sync_server(server_dir.path()).await;
+    dev.sync
+        .set_sync_base_url(&acct_a, Some(server.base_url.clone()));
+
+    wait_until(
+        Duration::from_secs(5),
+        "bootstrap and seeded outbox drained after live base URL switch",
+        || {
+            dev.sync.status().last_synced_at_ms.is_some()
+                && dev.db.count_pending_outbox(&acct_a).unwrap_or(1) == 0
+        },
+    )
+    .await;
+    assert_eq!(dev.sync.status().sync_base_url, server.base_url);
+
+    let boot = server
+        .state
+        .store
+        .bootstrap("user-a")
+        .await
+        .expect("read server bootstrap");
+    let remote_wl = boot
+        .settings
+        .iter()
+        .find(|s| s.key == "orca_watchlist_groups_v1")
+        .expect("seeded watchlist on server");
+    assert_eq!(remote_wl.value_json, local_wl);
+    assert_eq!(remote_wl.updated_at_ms, 0);
+
+    let remote_ai = boot
+        .settings
+        .iter()
+        .find(|s| s.key == "orca_ai_agent_config_v1")
+        .expect("seeded ai config on server");
+    assert!(remote_ai.value_json.contains("Seeded prompt"));
+    assert!(!remote_ai.value_json.contains("baseUrl"));
+    assert_eq!(remote_ai.updated_at_ms, 0);
+
+    // Subsequent real edit cleanly overwrites the updated_at_ms == 0 seed.
+    let updated_wl = r#"[{"name":"Updated Watchlist","symbols":["XAUUSD"]}]"#;
+    dev.sync
+        .record_local_setting_change(&acct_a, "orca_watchlist_groups_v1", updated_wl)
+        .unwrap();
+    wait_until(Duration::from_secs(5), "updated watchlist pushed", || {
+        dev.db.count_pending_outbox(&acct_a).unwrap_or(1) == 0
+    })
+    .await;
+
+    let boot_after = server
+        .state
+        .store
+        .bootstrap("user-a")
+        .await
+        .expect("read server bootstrap after update");
+    let remote_wl_after = boot_after
+        .settings
+        .iter()
+        .find(|s| s.key == "orca_watchlist_groups_v1")
+        .expect("updated watchlist on server");
+    assert_eq!(remote_wl_after.value_json, updated_wl);
+    assert!(remote_wl_after.updated_at_ms > 0);
+
+    // Clearing the override reconnects back to the fallback URL.
+    dev.sync.set_sync_base_url(&acct_a, None);
+    assert_eq!(dev.sync.status().sync_base_url, "http://127.0.0.1:9");
 
     server.shutdown().await;
 }

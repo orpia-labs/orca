@@ -12,7 +12,7 @@ use serde_json::Value;
 use url::Url;
 
 pub const ORCA_RELEASE_MANIFEST_URL: &str =
-    "https://github.com/wignn/orca/releases/latest/download/latest.json";
+    "https://github.com/orpia-labs/orca/releases/latest/download/latest.json";
 
 /// Public minisign key for verifying signed ORCA Enterprise release installers.
 pub const ORCA_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMxN0ZDQzE3ODM1MTk5N0MKUldSOG1WR0RGOHgvTVJlUWwrTnFSTnBhTGRmM2FUSkU0Q2lqY0dSUlhFWEdKZzVqMjNBaXJCMWQK";
