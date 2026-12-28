@@ -69,4 +69,11 @@ describe("public CI and dependency pinning", () => {
       "crates/orca-app/Cargo.toml must pin public orca-sync-protocol to a 40-hex commit SHA",
     ).toBe(true);
   });
+
+  test("release_workflow_never_pushes_directly_to_protected_main", () => {
+    const release = readRepoFile(".github/workflows/release.yml");
+
+    expect(release).not.toContain("git push origin HEAD:main");
+    expect(release).toContain('BUMP_MODE="manifest"');
+  });
 });
