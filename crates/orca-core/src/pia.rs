@@ -222,14 +222,18 @@ impl SubscriptionTracker {
     }
 
     fn orderbook_channel_for(symbol: &str) -> Option<String> {
-        if symbol.ends_with("USDT")
-            || symbol.ends_with("USDT_SPOT")
-            || symbol.ends_with("USDT_PERP")
+        let clean = symbol.trim().to_ascii_uppercase();
+        if clean.ends_with("USDT")
+            || clean.ends_with("USDT_SPOT")
+            || clean.ends_with("USDT_PERP")
         {
-            Some(format!("orderbook:{symbol}"))
-        } else {
-            None
+            return Some(format!("orderbook:{clean}"));
         }
+        let idx_base = clean.strip_suffix(".JK").unwrap_or(&clean);
+        if idx_base.len() == 4 && idx_base.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Some(format!("orderbook:{idx_base}"));
+        }
+        None
     }
 
     pub fn desired_symbols(&self) -> HashSet<String> {
@@ -1232,6 +1236,29 @@ impl PiaService {
 pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn orderbook_channel_for_supports_crypto_and_idx_equities() {
+        assert_eq!(
+            SubscriptionTracker::orderbook_channel_for("BTCUSDT_PERP").as_deref(),
+            Some("orderbook:BTCUSDT_PERP")
+        );
+        assert_eq!(
+            SubscriptionTracker::orderbook_channel_for("ETHUSDT_SPOT").as_deref(),
+            Some("orderbook:ETHUSDT_SPOT")
+        );
+        assert_eq!(
+            SubscriptionTracker::orderbook_channel_for("bbca").as_deref(),
+            Some("orderbook:BBCA")
+        );
+        assert_eq!(
+            SubscriptionTracker::orderbook_channel_for("BBCA.JK").as_deref(),
+            Some("orderbook:BBCA")
+        );
+        for non_ob in ["EURUSD", "XAUUSD", "US 500", "FH_NAS100"] {
+            assert_eq!(SubscriptionTracker::orderbook_channel_for(non_ob), None);
+        }
+    }
 
     #[test]
     fn subscription_tracker_preserves_orderbook_without_heatmap_bloat() {

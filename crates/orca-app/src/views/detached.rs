@@ -40,6 +40,7 @@ pub struct DetachedChartWindow {
 }
 
 impl DetachedChartWindow {
+    #[cfg(test)]
     pub fn new(
         id: String,
         symbol: String,

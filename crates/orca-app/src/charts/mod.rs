@@ -16,8 +16,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) use self::candles::json_value_timestamp;
 pub(crate) use self::candles::{
-    json_value_timestamp, parse_candle_row, sample_bars_for_symbol, THREE_MIN_SECS, TWO_HOUR_SECS,
+    parse_candle_row, sample_bars_for_symbol, THREE_MIN_SECS, TWO_HOUR_SECS,
 };
 pub use self::candles::{parse_timeframe, to_egui_charts_theme};
 pub use self::indicators::apply_stored_indicators_to_chart;
@@ -32,15 +34,17 @@ use egui_charts::{
     config::{ChartConfig, CrosshairMode, CrosshairStyle, DrawingToolType, NavigationButtons},
     data::Datafeed,
     drawings::Drawing,
-    model::{Bar, BarClock, ChartType, LineStyle, Marker, PriceLine, Timeframe},
+    model::{Bar, BarClock, ChartType, LineStyle, Marker, PriceLine},
     scales::PriceScaleMode,
-    studies::{CustomIndicator, Indicator, IndicatorFactory, Volume},
+    studies::{CustomIndicator, Indicator, IndicatorFactory},
     ui::drawing_toolbar::{
         categories::cursors::CursorType, DrawingToolbarDomainState, MagnetType,
     },
     widget::{ChartEvent, ImageExportOptions, SeriesId, StudyEventKind},
     Chart, ChartBuilder,
 };
+#[cfg(test)]
+use egui_charts::{model::Timeframe, studies::Volume};
 use orca_core::{db::StoredIndicator, market_ipc::MarketTick};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -114,6 +118,7 @@ pub struct OrcaChartPanel {
     theme: OrcaTheme,
     using_sample_data: bool,
     feed_paused: bool,
+    loading_history: bool,
     monitor_readonly: bool,
     alpha_drawings_locked: bool,
     alpha_workspace: bool,
@@ -203,6 +208,7 @@ impl OrcaChartPanel {
             theme: theme.clone(),
             using_sample_data: false,
             feed_paused: false,
+            loading_history: false,
             monitor_readonly: true,
             alpha_drawings_locked: false,
             alpha_workspace: false,
@@ -236,6 +242,7 @@ impl OrcaChartPanel {
             theme: theme.clone(),
             using_sample_data: false,
             feed_paused: false,
+            loading_history: false,
             monitor_readonly: true,
             alpha_drawings_locked: false,
             alpha_workspace: false,
@@ -886,6 +893,20 @@ impl OrcaChartPanel {
         self.chart.feed().is_some()
     }
 
+    /// Sets an explicit host-managed history loading state for overlay rendering.
+    pub fn set_loading(&mut self, loading: bool) {
+        self.loading_history = loading;
+    }
+
+    /// Returns `true` while history is actively loading from the host or attached feed.
+    pub fn is_loading(&self) -> bool {
+        self.loading_history
+            || self
+                .chart
+                .feed_state(SeriesId::MAIN)
+                .is_some_and(|state| state.loading_history)
+    }
+
     /// Returns `true` when an attached feed is paused (for example during offline sample preview).
     #[cfg_attr(not(test), allow(dead_code))] // Inspected by unit tests and M2 feed status overlays.
     pub fn is_feed_paused(&self) -> bool {
@@ -955,6 +976,7 @@ impl OrcaChartPanel {
 
     /// Updates the displayed symbol and timeframe metadata.
     pub fn set_symbol_and_timeframe(&mut self, symbol: &str, timeframe: &str) {
+        let changed = !self.symbol.eq_ignore_ascii_case(symbol) || self.timeframe != timeframe;
         if self.symbol != symbol {
             self.symbol = symbol.to_string();
             self.chart.set_symbol(symbol);
@@ -966,12 +988,16 @@ impl OrcaChartPanel {
         if self.has_feed() && !self.feed_paused {
             self.using_sample_data = false;
         }
+        if changed && !self.using_sample_data && !self.feed_paused {
+            self.loading_history = true;
+        }
     }
 
     /// Replaces the chart's bars from pre-parsed [`Bar`] rows (used when cloning active bars
     /// into a freshly detached chart window).
     pub fn set_bars_direct(&mut self, bars: &[Bar], is_sample: bool) {
         self.using_sample_data = is_sample;
+        self.loading_history = false;
         self.chart.set_data(SeriesId::MAIN, bars.to_vec());
         self.chart.enable_tracking_mode();
     }
@@ -982,6 +1008,7 @@ impl OrcaChartPanel {
         let mut parsed: Vec<Bar> = bars.iter().filter_map(parse_candle_row).collect();
         parsed.sort_by_key(|bar| bar.time);
         self.using_sample_data = false;
+        self.loading_history = false;
         if self.has_feed() {
             self.chart.set_feed_paused(false);
             self.feed_paused = false;
@@ -1003,6 +1030,7 @@ impl OrcaChartPanel {
         }
         let parsed = sample_bars_for_symbol(&self.symbol, &self.timeframe, 120);
         self.using_sample_data = true;
+        self.loading_history = false;
         self.chart.set_data(SeriesId::MAIN, parsed);
         self.chart.enable_tracking_mode();
         if self.alpha_workspace
@@ -1165,6 +1193,36 @@ impl OrcaChartPanel {
         let chart_resp = ui.allocate_ui(size, |ui| {
             self.chart.show(ui);
         });
+        if !self.bars().is_empty() {
+            self.loading_history = false;
+        } else if !self.using_sample_data && !self.feed_paused && self.is_loading() {
+            let rect = chart_resp.response.rect;
+            let veil_w = (rect.width() - 24.0).clamp(180.0, 420.0);
+            let veil_h = 84.0_f32.min((rect.height() - 16.0).max(40.0));
+            let veil_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(veil_w, veil_h));
+            ui.painter()
+                .rect_filled(veil_rect, egui::CornerRadius::same(6), self.theme.bg());
+            let mut overlay = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("orca_chart_loading", &self.symbol, &self.timeframe))
+                    .max_rect(veil_rect)
+                    .layout(egui::Layout::centered_and_justified(
+                        egui::Direction::TopDown,
+                    )),
+            );
+            overlay.vertical_centered(|ui| {
+                ui.add_space(14.0);
+                ui.add(egui::Spinner::new().size(18.0).color(self.theme.accent()));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!("Loading {} ({})…", self.symbol, self.timeframe))
+                        .size(11.5)
+                        .monospace()
+                        .color(self.theme.text()),
+                );
+            });
+            ui.ctx().request_repaint();
+        }
         crate::shell::consume_scroll_if_hovered(ui, chart_resp.response.rect);
         let events: Vec<_> = self.chart.drain_events().collect();
         for event in events {

@@ -826,6 +826,7 @@ pub fn build_orderbook_view(
     })
 }
 
+#[cfg(test)]
 pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
     let snapshot = orca_core::market_ipc::orderbook_snapshot_from_json(payload)?;
     build_orderbook_view(&snapshot)

@@ -213,6 +213,7 @@ impl MonitorPollTimers {
         ws_connected: bool,
     ) -> MonitorPollDue {
         let is_monitor = active_view == ViewId::Monitor;
+        let is_orderbook_active = is_monitor || active_view == ViewId::Alpha;
         let is_news_active = is_monitor || active_view == ViewId::News;
         let is_macro_active = is_monitor || active_view == ViewId::Macro;
 
@@ -240,7 +241,7 @@ impl MonitorPollTimers {
 
         MonitorPollDue {
             prices: is_elapsed(self.last_prices, now, prices_interval),
-            orderbook: is_monitor && is_elapsed(self.last_orderbook, now, ORDERBOOK_INTERVAL),
+            orderbook: is_orderbook_active && is_elapsed(self.last_orderbook, now, ORDERBOOK_INTERVAL),
             news: is_news_active && is_elapsed(self.last_news, now, news_interval),
             social: active_view == ViewId::News
                 && is_elapsed(self.last_social, now, social_interval),
@@ -1654,6 +1655,9 @@ mod tests {
         assert!(macro_view.us_liquidity);
         assert!(macro_view.fear_greed);
         assert!(macro_view.treasury);
+
+        let alpha_view = timers.due_feeds(t0, ViewId::Alpha, false);
+        assert!(alpha_view.orderbook);
 
         let active = timers.due_feeds(t0, ViewId::Monitor, false);
         assert!(active.prices);

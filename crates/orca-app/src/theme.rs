@@ -240,6 +240,7 @@ impl OrcaTheme {
         Self::new(preference, dark_surface)
     }
 
+    #[cfg(test)]
     pub fn save_to_db(&self, db: &Database) -> Result<(), String> {
         let pref_json = serde_json::to_string(self.preference.as_str())
             .map_err(|e| format!("failed to serialize theme preference: {e}"))?;

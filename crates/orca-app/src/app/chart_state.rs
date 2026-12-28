@@ -30,7 +30,9 @@ impl OrcaApp {
                     .chart_panel
                     .symbol()
                     .eq_ignore_ascii_case(&self.active_symbol)
+                || self.chart_panel.bars().is_empty()
             {
+                let mut hydrated = false;
                 if let Ok(Some(cached)) = self
                     .core
                     .db()
@@ -38,7 +40,12 @@ impl OrcaApp {
                 {
                     if !cached.bars.is_empty() {
                         self.chart_panel.set_bars(&cached.bars);
+                        hydrated = true;
                     }
+                }
+                if !hydrated {
+                    self.chart_panel.clear_bars();
+                    self.chart_panel.set_loading(true);
                 }
             }
             self.chart_panel.resume_feed();
@@ -62,6 +69,9 @@ impl OrcaApp {
             } else {
                 self.chart_panel.clear_bars();
             }
+        }
+        if self.chart_panel.bars().is_empty() {
+            self.chart_panel.set_loading(true);
         }
 
         let symbol = self.active_symbol.clone();

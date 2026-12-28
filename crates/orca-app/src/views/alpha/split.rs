@@ -223,6 +223,7 @@ pub fn compute_split_rects_with_ratios(
     }
 }
 
+#[cfg(test)]
 pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Rect> {
     compute_split_rects_with_ratios(total, mode, gap, 0.5, 0.5)
 }
@@ -1018,7 +1019,8 @@ pub fn render_split_grid(
             sec.chart.set_alpha_workspace(true);
             let sec_flags = sec.chart.show(&mut body_child);
             if sec.chart.bars().is_empty() {
-                let msg = if sec.status.as_deref().is_some_and(|s| s.contains("NO DATA")) {
+                let is_no_data = sec.status.as_deref().is_some_and(|s| s.contains("NO DATA"));
+                let msg = if is_no_data {
                     format!(
                         "No candle data for {slot_sym} ({})",
                         format_short_tf(&slot_tf)
@@ -1026,13 +1028,41 @@ pub fn render_split_grid(
                 } else {
                     format!("Loading {slot_sym} ({})…", format_short_tf(&slot_tf))
                 };
-                body_child.painter().text(
-                    body_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    msg,
-                    egui::FontId::monospace(11.0),
-                    theme.muted(),
-                );
+                let veil_w = (body_rect.width() - 16.0).clamp(160.0, 340.0);
+                let veil_h = 68.0_f32.min((body_rect.height() - 12.0).max(36.0));
+                let veil_rect =
+                    Rect::from_center_size(body_rect.center(), egui::vec2(veil_w, veil_h));
+                body_child
+                    .painter()
+                    .rect_filled(veil_rect, CornerRadius::same(6), theme.bg());
+                if is_no_data {
+                    body_child.painter().text(
+                        veil_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        msg,
+                        egui::FontId::monospace(11.0),
+                        theme.muted(),
+                    );
+                } else {
+                    let mut overlay = body_child.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("alpha_split_loading", slot_idx))
+                            .max_rect(veil_rect)
+                            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+                    );
+                    overlay.vertical_centered(|ui| {
+                        ui.add_space(10.0);
+                        ui.add(egui::Spinner::new().size(16.0).color(theme.accent()));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .size(11.0)
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                    });
+                    body_child.ctx().request_repaint();
+                }
             }
             if sec_flags.studies_changed || sec_flags.drawings_changed {
                 actions.push(SplitPaneAction::SecondaryChartMutated {
