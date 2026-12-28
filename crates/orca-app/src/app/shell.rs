@@ -4,7 +4,6 @@ impl OrcaApp {
     pub(super) fn render_alert_banner(&mut self, ui: &mut egui::Ui) {
         let tokens = *self.theme.tokens();
         let crit_bg = self.theme.crit_bg();
-        let warn_bg = self.theme.warn_bg();
         if let Some(err) = self.runtime_error.clone() {
             let mut dismiss = false;
             Panel::top("orca_crit_alert_panel")
@@ -34,26 +33,6 @@ impl OrcaApp {
             if dismiss {
                 self.runtime_error = None;
             }
-        } else if let Some(notice) = &self.ws_notice {
-            Panel::top("orca_warn_alert_panel")
-                .show_separator_line(false)
-                .frame(
-                    Frame::NONE
-                        .fill(warn_bg)
-                        .stroke(Stroke::new(1.0, tokens.warn))
-                        .inner_margin(Margin::symmetric(10, 4)),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("NOTICE:")
-                                .size(11.0)
-                                .strong()
-                                .color(tokens.warn),
-                        );
-                        ui.label(RichText::new(notice).size(11.0).color(tokens.text));
-                    });
-                });
         }
     }
 
