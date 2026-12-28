@@ -199,6 +199,100 @@ pub async fn tradingview_chart_candles(
     result
 }
 
+pub use pia_sdk::WireCandleHistoryBar;
+
+/// Typed OHLCV history page returned from `OBC1` binary REST responses or TradingView fallback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CandleHistoryPage {
+    pub bars: Vec<pia_sdk::WireCandleHistoryBar>,
+    pub has_more: bool,
+    pub next_before_ms: Option<i64>,
+    pub source: String,
+}
+
+/// Converts a JSON candle payload into a typed [`CandleHistoryPage`].
+pub fn candle_history_from_json(payload: &Value, default_source: &str) -> CandleHistoryPage {
+    let source = payload
+        .get("source")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_source)
+        .to_string();
+    match pia_sdk::WireCandleHistoryPage::from_json_value(payload, "1m") {
+        Ok(page) => CandleHistoryPage {
+            bars: page.bars,
+            has_more: page.has_more,
+            next_before_ms: page.next_before_ms,
+            source,
+        },
+        Err(_) => CandleHistoryPage {
+            bars: Vec::new(),
+            has_more: false,
+            next_before_ms: None,
+            source,
+        },
+    }
+}
+
+/// Materializes typed history bars as JSON rows for legacy SQLite cache and UI event storage.
+pub fn candle_history_to_json_rows(bars: &[pia_sdk::WireCandleHistoryBar]) -> Vec<Value> {
+    bars.iter()
+        .map(|bar| {
+            json!({
+                "time": bar.time_ms / 1000,
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "volume": bar.volume,
+            })
+        })
+        .collect()
+}
+
+/// Returns typed `OBC1` bars directly when usable; otherwise falls back to TradingView if mapped.
+pub async fn with_fallback_typed(
+    primary: Result<pia_sdk::WireCandleHistoryPage, String>,
+    symbol: String,
+    timeframe: String,
+    limit: Option<u32>,
+    before: Option<i64>,
+) -> Result<CandleHistoryPage, String> {
+    let has_valid_bar = primary.as_ref().is_ok_and(|page| {
+        page.bars.iter().any(|b| {
+            b.time_ms > 0
+                && b.open.is_finite()
+                && b.high.is_finite()
+                && b.low.is_finite()
+                && b.close.is_finite()
+                && b.open > 0.0
+                && b.high > 0.0
+                && b.low > 0.0
+                && b.close > 0.0
+        })
+    });
+    if has_valid_bar {
+        let page = primary?;
+        return Ok(CandleHistoryPage {
+            bars: page.bars,
+            has_more: page.has_more,
+            next_before_ms: page.next_before_ms,
+            source: "PIA".to_string(),
+        });
+    }
+    if reference(&symbol).is_none() {
+        let page = primary?;
+        return Ok(CandleHistoryPage {
+            bars: page.bars,
+            has_more: page.has_more,
+            next_before_ms: page.next_before_ms,
+            source: "PIA".to_string(),
+        });
+    }
+    let tv_payload = tradingview_chart_candles(symbol, timeframe, limit, before).await?;
+    Ok(candle_history_from_json(&tv_payload, "TradingView"))
+}
+
 /// Returns `primary` when it contains usable bars; otherwise falls back to TradingView if mapped.
 pub async fn with_fallback(
     primary: Result<Value, String>,

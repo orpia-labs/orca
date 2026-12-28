@@ -103,6 +103,50 @@ impl OrcaDatafeed {
         }
     }
 
+    fn fetch_typed_history_with<F, Fut>(
+        &self,
+        request: HistoryRequest,
+        reply: Reply<HistoryPage>,
+        fetcher: F,
+    ) where
+        F: FnOnce(String, String, u32, Option<i64>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<orca_core::chart_history::CandleHistoryPage, String>>
+            + Send
+            + 'static,
+    {
+        let symbol = request.symbol.trim().to_string();
+        if symbol.is_empty() {
+            reply.send(Err(FeedError::SymbolNotFound(request.symbol)));
+            return;
+        }
+        if request.conversion.is_some() {
+            reply.send(Err(FeedError::NotSupported));
+            return;
+        }
+        let Some(tf_str) = timeframe_to_pia(request.timeframe) else {
+            reply.send(Err(FeedError::NotSupported));
+            return;
+        };
+        if request.count == 0 {
+            reply.send(Ok(HistoryPage::new(Vec::new(), true)));
+            return;
+        }
+
+        let limit = request.count.clamp(1, MAX_PIA_CANDLE_LIMIT) as u32;
+        let before_cursor = request.before.map(|dt| dt.timestamp());
+        let repaint = Arc::clone(&self.repaint);
+
+        self.rt.spawn(async move {
+            let result = match fetcher(symbol, tf_str, limit, before_cursor).await {
+                Ok(page) => history_page_from_typed_candles(&page, &request, limit),
+                Err(err) => Err(map_pia_error(&err)),
+            };
+            reply.send(result);
+            repaint();
+        });
+    }
+
+    #[cfg(test)]
     fn fetch_history_with<F, Fut>(
         &self,
         request: HistoryRequest,
@@ -201,6 +245,87 @@ pub fn parse_pia_bars(payload: &Value) -> Vec<Bar> {
         }
     });
     bars
+}
+
+fn history_page_from_typed_candles(
+    page: &orca_core::chart_history::CandleHistoryPage,
+    request: &HistoryRequest,
+    requested_limit: u32,
+) -> Result<HistoryPage, FeedError> {
+    let raw_len = page.bars.len();
+    let mut bars: Vec<Bar> = page
+        .bars
+        .iter()
+        .filter_map(|row| {
+            if !(row.time_ms > 0
+                && row.open.is_finite()
+                && row.high.is_finite()
+                && row.low.is_finite()
+                && row.close.is_finite()
+                && row.open > 0.0
+                && row.high > 0.0
+                && row.low > 0.0
+                && row.close > 0.0)
+            {
+                return None;
+            }
+            let ts_ms = if row.time_ms < 100_000_000_000 {
+                row.time_ms.saturating_mul(1000)
+            } else {
+                row.time_ms
+            };
+            let time = DateTime::from_timestamp_millis(ts_ms)?;
+            let high = row.high.max(row.open).max(row.close);
+            let low = row.low.min(row.open).min(row.close);
+            let volume = if row.volume.is_finite() && row.volume > 0.0 {
+                row.volume
+            } else {
+                0.0
+            };
+            Some(Bar::new(time, row.open, high, low, row.close, volume))
+        })
+        .collect();
+    bars.sort_by_key(|bar| bar.time);
+    bars.dedup_by(|later, earlier| {
+        if later.time == earlier.time {
+            std::mem::swap(later, earlier);
+            true
+        } else {
+            false
+        }
+    });
+
+    if let Some(before) = request.before {
+        bars.retain(|bar| request.clock.bar_open(bar.time) < before);
+    }
+    if let Some(since) = request.since {
+        bars.retain(|bar| request.clock.bar_open(bar.time) >= since);
+    }
+    if bars.len() > request.count {
+        let drop_count = bars.len() - request.count;
+        bars.drain(..drop_count);
+    }
+
+    let next_before = page
+        .next_before_ms
+        .and_then(DateTime::from_timestamp_millis);
+    if bars.is_empty() {
+        if page.has_more {
+            if let (Some(next_dt), Some(req_before)) = (next_before, request.before) {
+                if next_dt < req_before && request.since.is_none_or(|since| next_dt >= since) {
+                    return Ok(HistoryPage::new(Vec::new(), false).with_continue_before(next_dt));
+                }
+            }
+        }
+        return Ok(HistoryPage::new(Vec::new(), true));
+    }
+
+    let end_of_history = if page.has_more {
+        false
+    } else {
+        raw_len < requested_limit as usize
+    };
+    Ok(HistoryPage::new(bars, end_of_history))
 }
 
 fn history_page_from_pia_payload(
@@ -473,8 +598,76 @@ fn parse_orderbook_side(raw: Option<&Vec<Value>>, descending: bool) -> Vec<Order
     merged
 }
 
+fn sort_and_coalesce_levels(mut levels: Vec<OrderBookLevel>, descending: bool) -> Vec<OrderBookLevel> {
+    if descending {
+        levels.sort_by(|a, b| b.price.total_cmp(&a.price));
+    } else {
+        levels.sort_by(|a, b| a.price.total_cmp(&b.price));
+    }
+    let mut merged: Vec<OrderBookLevel> = Vec::with_capacity(levels.len());
+    for lvl in levels {
+        if let Some(last) = merged.last_mut() {
+            if (last.price - lvl.price).abs() <= f64::EPSILON * lvl.price.max(1.0) {
+                last.size += lvl.size;
+                continue;
+            }
+        }
+        merged.push(lvl);
+    }
+    merged
+}
+
+/// Converts a typed [`orca_core::market_ipc::OrderBookSnapshot`] into a sorted chart [`OrderBook`].
+pub fn orderbook_from_snapshot(
+    snapshot: &orca_core::market_ipc::OrderBookSnapshot,
+) -> Option<OrderBook> {
+    let bids: Vec<OrderBookLevel> = snapshot
+        .bids
+        .iter()
+        .filter(|l| {
+            l.price.is_finite()
+                && l.price > 0.0
+                && l.quantity.is_finite()
+                && l.quantity > 0.0
+        })
+        .map(|l| OrderBookLevel {
+            price: l.price,
+            size: l.quantity,
+            order_cnt: None,
+        })
+        .collect();
+    let asks: Vec<OrderBookLevel> = snapshot
+        .asks
+        .iter()
+        .filter(|l| {
+            l.price.is_finite()
+                && l.price > 0.0
+                && l.quantity.is_finite()
+                && l.quantity > 0.0
+        })
+        .map(|l| OrderBookLevel {
+            price: l.price,
+            size: l.quantity,
+            order_cnt: None,
+        })
+        .collect();
+    let bids = sort_and_coalesce_levels(bids, true);
+    let asks = sort_and_coalesce_levels(asks, false);
+    if bids.is_empty() || asks.is_empty() {
+        return None;
+    }
+    let ts = DateTime::from_timestamp_millis(snapshot.timestamp_ms).unwrap_or_else(Utc::now);
+    Some(OrderBook {
+        ts,
+        symbol: snapshot.symbol.trim().to_ascii_uppercase(),
+        bids,
+        asks,
+    })
+}
+
 /// Parses a PIA REST or WebSocket Level-2 orderbook payload (`bids`/`asks` tuples or objects,
 /// including `data`/`orderbook` wrappers) into a sorted [`egui_charts::model::OrderBook`].
+#[cfg(test)]
 pub fn parse_orderbook_payload(payload: &Value) -> Option<OrderBook> {
     if !payload.is_object() {
         return None;
@@ -670,12 +863,9 @@ fn dispatch_realtime_event(
 
             let mut pushed = false;
             let mut fed_by_active = vec![false; targets.len()];
-            for raw in active_ticks {
-                let Some(tick) = orca_core::market_ipc::market_tick_from_json(raw, true) else {
-                    continue;
-                };
+            for tick in active_ticks {
                 for (idx, (sub_sym, sink)) in targets.iter().enumerate() {
-                    if same_symbol(sub_sym, &tick.s) && push_market_tick_to_sink(sub_sym, sink, &tick)
+                    if same_symbol(sub_sym, &tick.s) && push_market_tick_to_sink(sub_sym, sink, tick)
                     {
                         fed_by_active[idx] = true;
                         pushed = true;
@@ -698,8 +888,8 @@ fn dispatch_realtime_event(
                 repaint();
             }
         }
-        RealtimeEvent::Orderbook(payload) => {
-            if let Some(book) = parse_orderbook_payload(payload) {
+        RealtimeEvent::Orderbook(snapshot) => {
+            if let Some(book) = orderbook_from_snapshot(snapshot) {
                 if !book.symbol.is_empty()
                     && push_book_to_subs(subs, depth_seq, &book.symbol, &book)
                 {
@@ -740,11 +930,11 @@ impl Datafeed for OrcaDatafeed {
 
     fn history(&self, request: HistoryRequest, reply: Reply<HistoryPage>) {
         let pia = Arc::clone(&self.pia);
-        self.fetch_history_with(
+        self.fetch_typed_history_with(
             request,
             reply,
             move |symbol, tf, limit, before| async move {
-                pia.get_candles_with_fallback(&symbol, &tf, Some(limit), before)
+                pia.get_candles_typed_with_fallback(&symbol, &tf, Some(limit), before)
                     .await
             },
         );
@@ -1185,19 +1375,26 @@ mod tests {
         assert_eq!(l1.ask, 95_010.0);
         assert!(reader_eth.take().book.is_none());
 
-        // 2. Object-style realtime payload wrapped in `data`.
-        let ws_payload = json!({
-            "data": {
-                "symbol": "ETHUSDT_PERP",
-                "bids": [{"price": "3340.5", "size": "4.0"}],
-                "asks": [{"price": "3341.0", "qty": "2.5"}]
-            }
-        });
+        // 2. Typed realtime orderbook snapshot.
+        let ws_snapshot = orca_core::market_ipc::OrderBookSnapshot {
+            symbol: "ETHUSDT_PERP".into(),
+            bids: vec![orca_core::market_ipc::OrderBookLevel {
+                price: 3340.5,
+                quantity: 4.0,
+            }],
+            asks: vec![orca_core::market_ipc::OrderBookLevel {
+                price: 3341.0,
+                quantity: 2.5,
+            }],
+            timestamp_ms: 1_700_000_500_000,
+            is_live: true,
+            ..Default::default()
+        };
         dispatch_realtime_event(
             &feed.subs,
             &feed.depth_seq,
             &*feed.repaint,
-            &RealtimeEvent::Orderbook(ws_payload),
+            &RealtimeEvent::Orderbook(ws_snapshot),
         );
         let eth_upd = reader_eth.take();
         let eth_book = eth_upd
@@ -1264,9 +1461,33 @@ mod tests {
                     },
                 ],
                 active_ticks: vec![
-                    json!({"symbol": "BTCUSDT_PERP", "price": 95_100.0, "timestamp_ms": ts_ms, "quantity": 1.0}),
-                    json!({"symbol": "BTCUSDT_PERP", "price": 95_400.0, "timestamp_ms": ts_ms + 100, "quantity": 0.25}),
-                    json!({"symbol": "BTCUSDT_PERP", "price": 95_300.0, "timestamp_ms": ts_ms + 200, "quantity": 0.5}),
+                    MarketTick {
+                        s: "BTCUSDT_PERP".to_string(),
+                        p: 95_100.0,
+                        t: ts_ms,
+                        v: 1.0,
+                        d: 1,
+                        live: Some(true),
+                        ..Default::default()
+                    },
+                    MarketTick {
+                        s: "BTCUSDT_PERP".to_string(),
+                        p: 95_400.0,
+                        t: ts_ms + 100,
+                        v: 0.25,
+                        d: 1,
+                        live: Some(true),
+                        ..Default::default()
+                    },
+                    MarketTick {
+                        s: "BTCUSDT_PERP".to_string(),
+                        p: 95_300.0,
+                        t: ts_ms + 200,
+                        v: 0.5,
+                        d: 1,
+                        live: Some(true),
+                        ..Default::default()
+                    },
                 ],
                 other_events: Vec::new(),
             },
@@ -1284,6 +1505,39 @@ mod tests {
         assert_eq!(eth_upd.bars.len(), 1);
         assert_eq!(eth_upd.bars[0].close, 3_400.0);
         assert!((eth_upd.bars[0].volume - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn typed_history_page_matches_expected_bars_and_pagination() {
+        let req = HistoryRequest::new("BTCUSDT", Timeframe::Min15, 2);
+        let page = orca_core::chart_history::CandleHistoryPage {
+            bars: vec![
+                orca_core::chart_history::WireCandleHistoryBar {
+                    time_ms: 1_767_000_000_000,
+                    open: 95_000.0,
+                    high: 95_200.0,
+                    low: 94_900.0,
+                    close: 95_100.0,
+                    volume: 12.5,
+                },
+                orca_core::chart_history::WireCandleHistoryBar {
+                    time_ms: 1_767_000_900_000,
+                    open: 95_100.0,
+                    high: 95_300.0,
+                    low: 95_050.0,
+                    close: 95_250.0,
+                    volume: 7.25,
+                },
+            ],
+            has_more: true,
+            next_before_ms: Some(1_767_000_000_000),
+            source: "PIA".to_string(),
+        };
+        let out = history_page_from_typed_candles(&page, &req, 2).unwrap();
+        assert!(!out.end_of_history);
+        assert_eq!(out.bars.len(), 2);
+        assert_eq!(out.bars[0].open, 95_000.0);
+        assert_eq!(out.bars[1].close, 95_250.0);
     }
 
     fn wait_for_reply<T: Send + 'static>(reader: &ReplyReader<T>) -> Option<Result<T, FeedError>> {

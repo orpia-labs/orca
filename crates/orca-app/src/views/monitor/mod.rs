@@ -28,8 +28,8 @@ use self::feeds::{
 use self::heatmap::{render_market_map_panel, HeatmapPanelAction, HeatmapUniverse};
 use self::logos::SymbolLogoCache;
 use self::models::{
-    apply_tick_to_row, decode_calendar_items, decode_fear_greed, decode_news_items,
-    decode_orderbook, decode_prices_rows, decode_social_posts, decode_us_liquidity,
+    apply_tick_to_row, build_orderbook_view, decode_calendar_items, decode_fear_greed,
+    decode_news_items, decode_prices_rows, decode_social_posts, decode_us_liquidity,
     has_news_items_array, row_from_treasury, FearGreedView, MacroCalendarItem, NewsWireItem,
     OrderBookView, SocialPostItem, TradeTapeEntry, UsLiquidityView, WatchlistRow,
 };
@@ -563,15 +563,23 @@ impl MonitorState {
             .collect()
     }
 
-    pub fn on_orderbook_loaded(&mut self, symbol: &str, active_symbol: &str, payload: &Value) {
+    pub fn on_orderbook_loaded(
+        &mut self,
+        symbol: &str,
+        active_symbol: &str,
+        result: &Result<orca_core::market_ipc::OrderBookSnapshot, String>,
+    ) {
         if !symbol.trim().eq_ignore_ascii_case(active_symbol) {
             return;
         }
-        if let Some(err) = payload.get("error").and_then(Value::as_str) {
-            self.orderbook_error = Some(err.to_string());
-            return;
-        }
-        match decode_orderbook(payload) {
+        let snapshot = match result {
+            Ok(snap) => snap,
+            Err(err) => {
+                self.orderbook_error = Some(err.to_string());
+                return;
+            }
+        };
+        match build_orderbook_view(snapshot) {
             Ok(mut book) => {
                 if book.symbol.is_empty() {
                     book.symbol = active_symbol.trim().to_ascii_uppercase();

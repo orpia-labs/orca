@@ -287,6 +287,208 @@ pub fn candle_rows(payload: &serde_json::Value) -> Option<&[serde_json::Value]> 
     })
 }
 
+/// Typed Level-2 order book price level shared across realtime streams and UI views.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OrderBookLevel {
+    pub price: f64,
+    pub quantity: f64,
+}
+
+/// Typed Level-2 order book snapshot avoiding `serde_json::Value` roundtrips on the hot path.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OrderBookSnapshot {
+    pub symbol: String,
+    pub bids: Vec<OrderBookLevel>,
+    pub asks: Vec<OrderBookLevel>,
+    pub timestamp_ms: i64,
+    pub is_live: bool,
+    pub venue: Option<String>,
+    pub instrument_id: Option<String>,
+    pub size_unit: Option<String>,
+    pub depth_type: Option<String>,
+    pub source_timestamp_ms: Option<i64>,
+    pub received_at_ms: Option<i64>,
+}
+
+/// Converts a decoded `OWB1` [`pia_sdk::WireOrderBook`] directly into [`OrderBookSnapshot`].
+pub fn orderbook_snapshot_from_wire(ob: &pia_sdk::WireOrderBook) -> Option<OrderBookSnapshot> {
+    if ob.synthetic {
+        return None;
+    }
+    let timestamp_ms = if ob.source_ts_ms > 0 {
+        ob.source_ts_ms
+    } else if ob.recv_ts_ms > 0 {
+        ob.recv_ts_ms
+    } else {
+        chrono::Utc::now().timestamp_millis()
+    };
+    let inst = ob.instrument_type.trim();
+    Some(OrderBookSnapshot {
+        symbol: ob.symbol.trim().to_ascii_uppercase(),
+        bids: ob
+            .bids
+            .iter()
+            .filter(|l| l.price.is_finite() && l.price > 0.0 && l.size.is_finite() && l.size > 0.0)
+            .map(|l| OrderBookLevel {
+                price: l.price,
+                quantity: l.size,
+            })
+            .collect(),
+        asks: ob
+            .asks
+            .iter()
+            .filter(|l| l.price.is_finite() && l.price > 0.0 && l.size.is_finite() && l.size > 0.0)
+            .map(|l| OrderBookLevel {
+                price: l.price,
+                quantity: l.size,
+            })
+            .collect(),
+        timestamp_ms,
+        is_live: ob.is_live,
+        venue: (!ob.venue.trim().is_empty()).then(|| ob.venue.trim().to_string()),
+        instrument_id: (!inst.is_empty() && !inst.eq_ignore_ascii_case("UNKNOWN"))
+            .then(|| inst.to_string()),
+        size_unit: None,
+        depth_type: None,
+        source_timestamp_ms: (ob.source_ts_ms > 0).then_some(ob.source_ts_ms),
+        received_at_ms: (ob.recv_ts_ms > 0).then_some(ob.recv_ts_ms),
+    })
+}
+
+fn json_ob_pos_f64(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|n| n as f64))
+        .or_else(|| value.as_u64().map(|n| n as f64))
+        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|n| n.is_finite() && *n > 0.0)
+}
+
+fn json_ob_ts_ms(value: &serde_json::Value) -> Option<i64> {
+    if let Some(raw) = value
+        .as_i64()
+        .or_else(|| value.as_f64().filter(|v| v.is_finite()).map(|v| v as i64))
+        .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+    {
+        if raw <= 0 {
+            return None;
+        }
+        return Some(if raw < 100_000_000_000 {
+            raw.saturating_mul(1000)
+        } else {
+            raw
+        });
+    }
+    let s = value.as_str()?.trim();
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn parse_json_ob_levels(raw: &[serde_json::Value]) -> Vec<OrderBookLevel> {
+    raw.iter()
+        .filter_map(|lvl| {
+            let (p_val, s_val) = if let Some(arr) = lvl.as_array() {
+                (arr.first()?, arr.get(1)?)
+            } else {
+                let p = lvl.get("price")?;
+                let s = lvl
+                    .get("size")
+                    .or_else(|| lvl.get("qty"))
+                    .or_else(|| lvl.get("quantity"))
+                    .or_else(|| lvl.get("amount"))?;
+                (p, s)
+            };
+            Some(OrderBookLevel {
+                price: json_ob_pos_f64(p_val)?,
+                quantity: json_ob_pos_f64(s_val)?,
+            })
+        })
+        .collect()
+}
+
+/// Parses a REST or legacy JSON order book payload into a typed [`OrderBookSnapshot`].
+pub fn orderbook_snapshot_from_json(payload: &serde_json::Value) -> Result<OrderBookSnapshot, String> {
+    if !payload.is_object() {
+        return Err("Order book payload must be a JSON object".into());
+    }
+    if let Some(err) = payload.get("error").and_then(serde_json::Value::as_str) {
+        return Err(err.to_string());
+    }
+    if payload.get("synthetic").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err("Synthetic order book snapshot rejected".into());
+    }
+
+    let root = payload
+        .get("orderbook")
+        .or_else(|| payload.get("data"))
+        .filter(|v| v.is_object() && v.get("bids").is_some() && v.get("asks").is_some())
+        .unwrap_or(payload);
+
+    let raw_bids = root
+        .get("bids")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Order book missing bids array".to_string())?;
+    let raw_asks = root
+        .get("asks")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Order book missing asks array".to_string())?;
+
+    let symbol = root
+        .get("symbol")
+        .or_else(|| root.get("s"))
+        .or_else(|| payload.get("symbol"))
+        .or_else(|| payload.get("s"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+
+    let source_timestamp_ms = root
+        .get("source_timestamp_ms")
+        .or_else(|| payload.get("source_timestamp_ms"))
+        .and_then(json_ob_ts_ms);
+    let received_at_ms = root
+        .get("received_at_ms")
+        .or_else(|| payload.get("received_at_ms"))
+        .and_then(json_ob_ts_ms);
+    let timestamp_ms = source_timestamp_ms
+        .or(received_at_ms)
+        .or_else(|| {
+            ["ts", "timestamp", "t", "time"]
+                .iter()
+                .find_map(|key| root.get(*key).or_else(|| payload.get(*key)))
+                .and_then(json_ob_ts_ms)
+        })
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+
+    let field_str = |key: &str| {
+        root.get(key)
+            .or_else(|| payload.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    Ok(OrderBookSnapshot {
+        symbol,
+        bids: parse_json_ob_levels(raw_bids),
+        asks: parse_json_ob_levels(raw_asks),
+        timestamp_ms,
+        is_live: root
+            .get("is_live")
+            .or_else(|| payload.get("is_live"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        venue: field_str("venue"),
+        instrument_id: field_str("instrument_id"),
+        size_unit: field_str("size_unit"),
+        depth_type: field_str("depth_type"),
+        source_timestamp_ms,
+        received_at_ms,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

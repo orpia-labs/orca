@@ -278,12 +278,12 @@ fn drain_backend_populates_monitor_orderbook_news_calendar_liquidity_and_fear_gr
     })));
     app.core.emit(CoreEvent::OrderbookLoaded {
         symbol: "BTCUSDT_PERP".to_string(),
-        payload: serde_json::json!({
+        result: orca_core::market_ipc::orderbook_snapshot_from_json(&serde_json::json!({
             "symbol": "BTCUSDT_PERP",
             "is_live": true,
             "bids": [[95_090.0, 2.0]],
             "asks": [[95_110.0, 3.0]]
-        }),
+        })),
     });
     app.core.emit(CoreEvent::NewsLoaded(serde_json::json!({
         "items": [

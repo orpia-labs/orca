@@ -75,23 +75,16 @@ impl OrcaApp {
                 return;
             }
             match pia
-                .get_candles_with_fallback(&symbol, &tf, Some(300), None)
+                .get_candles_typed_with_fallback(&symbol, &tf, Some(300), None)
                 .await
             {
-                Ok(payload) => {
-                    let rows = orca_core::market_ipc::candle_rows(&payload)
-                        .map(|s| s.to_vec())
-                        .unwrap_or_default();
-                    let source = payload
-                        .get("source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("PIA")
-                        .to_string();
+                Ok(page) => {
+                    let rows = orca_core::chart_history::candle_history_to_json_rows(&page.bars);
                     events.emit(CoreEvent::CandlesLoaded {
                         symbol,
                         timeframe: tf,
                         bars: rows,
-                        source,
+                        source: page.source,
                     });
                 }
                 Err(err) => {
@@ -443,17 +436,18 @@ impl OrcaApp {
                     return;
                 }
                 let result = pia
-                    .get_candles_with_fallback(&req_sym, "60", Some(48), None)
+                    .get_candles_typed_with_fallback(&req_sym, "60", Some(48), None)
                     .await;
                 if cancel.load(Ordering::SeqCst) {
                     return;
                 }
                 match result {
-                    Ok(payload) => {
+                    Ok(page) => {
                         let now_ms = Utc::now().timestamp_millis();
-                        let computed = orca_core::daily_change::compute_daily_change_from_payload(
-                            &req_sym, &payload, now_ms,
-                        );
+                        let computed =
+                            orca_core::daily_change::compute_daily_change_from_wire_bars(
+                                &req_sym, &page.bars, now_ms,
+                            );
                         let ok =
                             computed.baseline_close.is_some() || computed.spark_closes.len() >= 2;
                         events.emit(CoreEvent::DailyChangeLoaded {
@@ -532,24 +526,17 @@ impl OrcaApp {
             }
             let _ = pia.subscribe_symbols(vec![sub_sym], None, Some(true)).await;
             match pia
-                .get_candles_with_fallback(&symbol, &tf, Some(300), None)
+                .get_candles_typed_with_fallback(&symbol, &tf, Some(300), None)
                 .await
             {
-                Ok(payload) => {
-                    let rows = orca_core::market_ipc::candle_rows(&payload)
-                        .map(|s| s.to_vec())
-                        .unwrap_or_default();
-                    let source = payload
-                        .get("source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("PIA")
-                        .to_string();
+                Ok(page) => {
+                    let rows = orca_core::chart_history::candle_history_to_json_rows(&page.bars);
                     if !cancel.load(Ordering::SeqCst) {
                         events.emit(CoreEvent::CandlesLoaded {
                             symbol,
                             timeframe: tf,
                             bars: rows,
-                            source,
+                            source: page.source,
                         });
                     }
                 }
