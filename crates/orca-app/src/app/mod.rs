@@ -338,7 +338,6 @@ pub struct OrcaApp {
     last_candles_summary: Option<String>,
     daily_change_queue: VecDeque<String>,
     daily_change_in_flight: HashSet<String>,
-    ws_notice: Option<String>,
     runtime_error: Option<String>,
 }
 
@@ -631,7 +630,6 @@ impl OrcaApp {
             last_candles_summary: Some(initial_summary),
             daily_change_queue: VecDeque::new(),
             daily_change_in_flight: HashSet::new(),
-            ws_notice: None,
             runtime_error: None,
         };
 

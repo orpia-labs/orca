@@ -107,7 +107,6 @@ impl OrcaApp {
                         self.sync_auth_avatar(next_avatar_url);
                         self.offline_preview = false;
                         self.show_auth_modal = false;
-                        self.ws_notice = None;
                         self.runtime_error = None;
                         let feed = match &self.datafeed {
                             Some(existing) => Arc::clone(existing),
@@ -140,7 +139,6 @@ impl OrcaApp {
                         self.ws_connected = false;
                         self.realtime_started = false;
                         self.research_enabled = false;
-                        self.ws_notice = None;
                         self.runtime_error = None;
                         self.daily_change_queue.clear();
                         self.daily_change_in_flight.clear();
@@ -153,16 +151,6 @@ impl OrcaApp {
                 }
                 CoreEvent::RealtimeConnected(connected) => {
                     self.ws_connected = connected;
-                    self.ws_notice = if connected {
-                        None
-                    } else if self.realtime_started {
-                        Some(
-                            "PIA realtime feed disconnected — reconnecting in background"
-                                .to_string(),
-                        )
-                    } else {
-                        None
-                    };
                     self.push_log(
                         if connected { "INFO" } else { "WARN" },
                         if connected {
