@@ -551,6 +551,73 @@ impl RealtimeSink {
     }
 }
 
+fn market_tick_from_wire(t: &pia_sdk::WirePriceTick) -> MarketTick {
+    let ts_ms = if t.ts_ms > 0 {
+        t.ts_ms
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64
+    };
+    MarketTick {
+        s: t.symbol.trim().to_ascii_uppercase(),
+        p: t.price,
+        t: ts_ms,
+        v: t.volume.unwrap_or(0.0),
+        d: t.direction,
+        bid: t.bid,
+        ask: t.ask,
+        vol24: t.vol24,
+        chg24: t.chg24,
+        hi24: t.hi24,
+        lo24: t.lo24,
+        src: t.provider_source.clone(),
+        vbasis: Some(t.volume_basis.clone()),
+        recv: t
+            .recv_ts_ms
+            .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339())),
+        live: Some(t.is_live),
+    }
+}
+
+fn process_typed_realtime_event(
+    sink: &RealtimeSink,
+    tracker: &SubscriptionTracker,
+    event: pia_sdk::RealtimeStreamEvent,
+) {
+    match event {
+        pia_sdk::RealtimeStreamEvent::Tick(t) => {
+            let native_tick = market_tick_from_wire(&t);
+            if native_tick.p > 0.0 && native_tick.p.is_finite() && !native_tick.s.is_empty() {
+                let active_raw = tracker
+                    .is_active_symbol(&native_tick.s)
+                    .then(|| t.to_tick_json());
+                sink.stage_tick(native_tick, active_raw);
+            }
+        }
+        pia_sdk::RealtimeStreamEvent::Snapshot(items) => {
+            let snapshot_ticks: Vec<MarketTick> = items
+                .iter()
+                .map(market_tick_from_wire)
+                .filter(|t| t.p > 0.0 && t.p.is_finite() && !t.s.is_empty())
+                .collect();
+            sink.stage_snapshot_ticks(snapshot_ticks);
+        }
+        pia_sdk::RealtimeStreamEvent::Orderbook(ob) => {
+            if tracker.should_emit_orderbook(&ob.symbol) {
+                sink.stage_orderbook(ob.to_book_json());
+            }
+        }
+        pia_sdk::RealtimeStreamEvent::Candle(c) => {
+            sink.stage_other(c.to_legacy_event_json());
+        }
+        pia_sdk::RealtimeStreamEvent::Json(msg) => {
+            process_realtime_message(sink, tracker, msg);
+        }
+    }
+}
+
 fn process_realtime_message(
     sink: &RealtimeSink,
     tracker: &SubscriptionTracker,
@@ -771,12 +838,12 @@ async fn run_realtime_loop(
                         let _ = stream.subscribe(&[channel.as_str()]).await;
                     }
                 }
-                event = stream.next_event() => {
+                event = stream.next_typed_event() => {
                     match event {
                         Ok(Some(msg)) => {
                             last_activity = tokio::time::Instant::now();
                             consecutive_failures = 0;
-                            process_realtime_message(&sink, &tracker, msg);
+                            process_typed_realtime_event(&sink, &tracker, msg);
                         }
                         Ok(None) => {
                             sink.commit_staged();
@@ -1395,5 +1462,142 @@ pub(crate) mod tests {
 
         service.stop_realtime().await;
         assert!(!service.is_realtime_running());
+    }
+
+    #[test]
+    fn typed_wire_events_update_tick_hub_snapshot_orderbook_and_json_fallback() {
+        let hub = Arc::new(TickHub::default());
+        let service = PiaService::new(Arc::clone(&hub));
+        let events: Arc<Mutex<Vec<RealtimeEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_ref = Arc::clone(&events);
+        service.add_listener(Arc::new(move |ev| {
+            lock_or_recover(&captured_ref).push(ev.clone());
+        }));
+
+        let mut tracker = SubscriptionTracker::new(vec!["BTCUSDT_PERP".into()]);
+        tracker.apply_command(SubCommand::Subscribe {
+            symbols: vec!["BTCUSDT_PERP".into()],
+            scope: Some("active".into()),
+            set_active: Some(true),
+        });
+
+        let tick = pia_sdk::WirePriceTick {
+            symbol_id: 1,
+            symbol: "BTCUSDT_PERP".into(),
+            is_trade: true,
+            direction: 1,
+            is_live: true,
+            provider_source: Some("binance_futures".into()),
+            volume_basis: "trade".into(),
+            price: 96500.25,
+            ts_ms: 1_766_900_000_000,
+            bid: Some(96500.0),
+            ask: Some(96500.5),
+            volume: Some(0.25),
+            vol24: Some(1000.0),
+            chg24: Some(1.5),
+            hi24: Some(97000.0),
+            lo24: Some(94000.0),
+            recv_ts_ms: Some(1_766_900_000_042),
+        };
+        process_typed_realtime_event(
+            &service.sink,
+            &tracker,
+            pia_sdk::RealtimeStreamEvent::Tick(tick),
+        );
+        process_typed_realtime_event(
+            &service.sink,
+            &tracker,
+            pia_sdk::RealtimeStreamEvent::Orderbook(pia_sdk::WireOrderBook {
+                symbol_id: 1,
+                symbol: "BTCUSDT_PERP".into(),
+                venue: "BINANCE".into(),
+                instrument_type: "PERPETUAL".into(),
+                synthetic: false,
+                is_live: true,
+                source_ts_ms: 1_766_900_000_010,
+                recv_ts_ms: 1_766_900_000_020,
+                bids: vec![pia_sdk::WireOrderBookLevel {
+                    price: 96500.0,
+                    size: 2.0,
+                }],
+                asks: vec![pia_sdk::WireOrderBookLevel {
+                    price: 96500.5,
+                    size: 1.5,
+                }],
+            }),
+        );
+        process_typed_realtime_event(
+            &service.sink,
+            &tracker,
+            pia_sdk::RealtimeStreamEvent::Orderbook(pia_sdk::WireOrderBook {
+                symbol_id: 2,
+                symbol: "ETHUSDT_PERP".into(),
+                venue: "BINANCE".into(),
+                instrument_type: "PERPETUAL".into(),
+                synthetic: false,
+                is_live: true,
+                source_ts_ms: 1_766_900_000_010,
+                recv_ts_ms: 1_766_900_000_020,
+                bids: vec![],
+                asks: vec![],
+            }),
+        );
+        process_typed_realtime_event(
+            &service.sink,
+            &tracker,
+            pia_sdk::RealtimeStreamEvent::Json(json!({"event": "news.flash", "data": {"title": "CPI"}})),
+        );
+        service.sink.commit_staged();
+
+        let snap_tick = pia_sdk::WirePriceTick {
+            symbol_id: 3,
+            symbol: "XAUUSD".into(),
+            is_trade: false,
+            direction: 0,
+            is_live: false,
+            provider_source: Some("ctrader_fix".into()),
+            volume_basis: "unavailable".into(),
+            price: 2750.5,
+            ts_ms: 1_766_900_000_000,
+            bid: None,
+            ask: None,
+            volume: None,
+            vol24: None,
+            chg24: None,
+            hi24: None,
+            lo24: None,
+            recv_ts_ms: None,
+        };
+        process_typed_realtime_event(
+            &service.sink,
+            &tracker,
+            pia_sdk::RealtimeStreamEvent::Snapshot(vec![snap_tick]),
+        );
+
+        let drained_active = hub.drain_active();
+        assert_eq!(drained_active.len(), 1);
+        assert_eq!(drained_active[0].s, "BTCUSDT_PERP");
+        assert_eq!(drained_active[0].p, 96500.25);
+        assert_eq!(drained_active[0].src.as_deref(), Some("binance_futures"));
+
+        let by_sym: HashMap<String, f64> = hub.drain().into_iter().map(|t| (t.s, t.p)).collect();
+        assert_eq!(by_sym.get("BTCUSDT_PERP"), Some(&96500.25));
+        assert_eq!(by_sym.get("XAUUSD"), Some(&2750.5));
+
+        let captured = lock_or_recover(&events);
+        assert!(captured.iter().any(|ev| matches!(
+            ev,
+            RealtimeEvent::Orderbook(book) if book["symbol"] == "BTCUSDT_PERP" && book["bids"].as_array().is_some_and(|b| b.len() == 1)
+        )));
+        assert!(!captured.iter().any(|ev| matches!(
+            ev,
+            RealtimeEvent::Orderbook(book) if book["symbol"] == "ETHUSDT_PERP"
+        )));
+        assert!(captured.iter().any(|ev| matches!(
+            ev,
+            RealtimeEvent::TickBatch { active_ticks, other_events, .. }
+            if active_ticks.len() == 1 && other_events.len() == 1
+        )));
     }
 }

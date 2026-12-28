@@ -3742,9 +3742,8 @@ dependencies = [
 
 [[package]]
 name = "pia-sdk"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3150e77f2b5079938ad00d28e6499ed51d2c0e243799ad75104748f375a5722c"
+version = "0.2.0"
+source = "git+https://github.com/orpia-labs/pia-sdk.git?rev=7c4524ed8372740abfd60a3dec73add8218a38fd#7c4524ed8372740abfd60a3dec73add8218a38fd"
 dependencies = [
  "futures-util",
  "reqwest 0.12.28",
