@@ -9,7 +9,7 @@ use image::imageops::FilterType;
 use image::{GenericImageView, ImageReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-pub const LOGO_DECODE_SIZE: u32 = 64;
+pub const LOGO_DECODE_SIZE: u32 = 128;
 pub const MAX_LOGO_CACHE: usize = 160;
 pub const MAX_CONCURRENT_LOGO_FETCHES: usize = 8;
 pub const SYMBOL_LOGO_URI_PREFIX: &str = "orca-logo://";
@@ -435,7 +435,155 @@ pub fn cdn_logo_candidates(symbol: &str) -> Vec<String> {
     urls
 }
 
-/// Decodes logo bytes onto a crisp circular white badge with 1px anti-aliased edge transparency.
+fn mids_opaque(img: &image::RgbaImage) -> bool {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let y_top = 2.min(h.saturating_sub(1));
+    let y_bot = h.saturating_sub(3);
+    let x_left = 2.min(w.saturating_sub(1));
+    let x_right = w.saturating_sub(3);
+    img.get_pixel(w / 2, y_top)[3] >= 180
+        && img.get_pixel(w / 2, y_bot)[3] >= 180
+        && img.get_pixel(x_left, h / 2)[3] >= 180
+        && img.get_pixel(x_right, h / 2)[3] >= 180
+}
+
+fn sample_ring_metrics(img: &image::RgbaImage, radius_factor: f32) -> (f32, [u8; 3]) {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return (0.0, [255, 255, 255]);
+    }
+    let cx = (w as f32 - 1.0) * 0.5;
+    let cy = (h as f32 - 1.0) * 0.5;
+    let rad = (w.min(h) as f32 * 0.5) * radius_factor;
+    let mut opaque = 0_usize;
+    let mut r_sum = 0_u64;
+    let mut g_sum = 0_u64;
+    let mut b_sum = 0_u64;
+    const SAMPLES: usize = 72;
+    for step in 0..SAMPLES {
+        let angle = (step as f32) * (std::f32::consts::TAU / SAMPLES as f32);
+        let sx = (cx + angle.cos() * rad).round().clamp(0.0, (w - 1) as f32) as u32;
+        let sy = (cy + angle.sin() * rad).round().clamp(0.0, (h - 1) as f32) as u32;
+        let px = img.get_pixel(sx, sy);
+        if px[3] >= 180 {
+            opaque += 1;
+            r_sum += u64::from(px[0]);
+            g_sum += u64::from(px[1]);
+            b_sum += u64::from(px[2]);
+        }
+    }
+    let ratio = opaque as f32 / SAMPLES as f32;
+    let avg = if opaque > 0 {
+        [
+            (r_sum / opaque as u64) as u8,
+            (g_sum / opaque as u64) as u8,
+            (b_sum / opaque as u64) as u8,
+        ]
+    } else {
+        [255, 255, 255]
+    };
+    (ratio, avg)
+}
+
+fn classify_and_trim_logo(
+    decoded: &image::DynamicImage,
+) -> Result<(image::DynamicImage, bool, [u8; 3], [u8; 3]), String> {
+    let orig = decoded.to_rgba8();
+    let (w, h) = orig.dimensions();
+    if w == 0 || h == 0 {
+        return Err("Decoded logo has zero dimensions".to_string());
+    }
+
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0_u32;
+    let mut max_y = 0_u32;
+    let mut orig_opaque = 0_usize;
+    for y in 0..h {
+        for x in 0..w {
+            let a = orig.get_pixel(x, y)[3];
+            if a >= 16 {
+                if x < min_x {
+                    min_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+            if a >= 128 {
+                orig_opaque += 1;
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return Err("Decoded logo is fully transparent".to_string());
+    }
+
+    let bw = max_x - min_x + 1;
+    let bh = max_y - min_y + 1;
+    let trimmed = decoded.crop_imm(min_x, min_y, bw, bh);
+    let trimmed_rgba = trimmed.to_rgba8();
+
+    let mut trimmed_opaque = 0_usize;
+    let mut opaque_weight = 0.0_f32;
+    let mut weighted_lum = 0.0_f32;
+    for px in trimmed_rgba.pixels() {
+        if px[3] >= 128 {
+            trimmed_opaque += 1;
+        }
+        if px[3] >= 38 {
+            let a = px[3] as f32 / 255.0;
+            let lum = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
+            opaque_weight += a;
+            weighted_lum += lum * a;
+        }
+    }
+
+    let orig_opaque_ratio = orig_opaque as f32 / (w as f32 * h as f32).max(1.0);
+    let trimmed_opaque_ratio = trimmed_opaque as f32 / (bw as f32 * bh as f32).max(1.0);
+    let aspect_min_over_max = (bw.min(bh) as f32) / (bw.max(bh).max(1) as f32);
+    let orig_mids = mids_opaque(&orig);
+    let trimmed_mids = mids_opaque(&trimmed_rgba);
+    let (ring90_ratio, _) = sample_ring_metrics(&trimmed_rgba, 0.90);
+    let (_, edge_rgb) = sample_ring_metrics(&trimmed_rgba, 0.88);
+
+    // Case 1: Full opaque square icon (TradingView standard: NVDA, AAPL, MSFT, IHSG, BTC).
+    let case_opaque_square = orig_opaque_ratio >= 0.96 && orig_mids;
+    // Case 2: Full-bleed rectangular flag centered inside transparent bars (e.g. DE30).
+    let case_rect_flag = (bw >= w.saturating_sub(2) || bh >= h.saturating_sub(2))
+        && aspect_min_over_max <= 0.85
+        && trimmed_opaque_ratio >= 0.96
+        && trimmed_mids;
+    // Case 3: Pre-masked circular badge touching canvas edges (e.g. bundled BBCA.png).
+    let case_masked_circle = (bw as f32) >= (w as f32) * 0.90
+        && (bh as f32) >= (h as f32) * 0.90
+        && aspect_min_over_max >= 0.92
+        && trimmed_opaque_ratio >= 0.72
+        && ring90_ratio >= 0.92
+        && trimmed_mids;
+    let is_full_bleed = case_opaque_square || case_rect_flag || case_masked_circle;
+
+    let backdrop_rgb = if opaque_weight > 0.0 && (weighted_lum / opaque_weight) > 205.0 {
+        [24_u8, 28_u8, 36_u8]
+    } else {
+        [255_u8, 255_u8, 255_u8]
+    };
+
+    Ok((trimmed, is_full_bleed, edge_rgb, backdrop_rgb))
+}
+
+/// Decodes logo bytes onto a TradingView-style circular icon with crisp 1px AA masking.
+/// Full-bleed squares, rectangular flags, and pre-masked circles fill edge-to-edge with zero
+/// white slivers; transparent brand marks are auto-trimmed to a uniform 64% safe-zone.
 pub fn decode_circular_logo(bytes: &[u8], size: u32) -> Result<egui::ColorImage, String> {
     if bytes.is_empty() || size == 0 {
         return Err("Empty logo payload or zero size".to_string());
@@ -446,64 +594,63 @@ pub fn decode_circular_logo(bytes: &[u8], size: u32) -> Result<egui::ColorImage,
     let decoded = reader
         .decode()
         .map_err(|e| format!("Failed decoding logo image: {e}"))?;
-    if decoded.width() == 0 || decoded.height() == 0 {
-        return Err("Decoded logo has zero dimensions".to_string());
-    }
 
-    let inner = size.saturating_sub(6).max(1);
-    let resized = decoded.resize(inner, inner, FilterType::Lanczos3);
-    let (rw, rh) = resized.dimensions();
-    let src_rgba = resized.to_rgba8();
-
-    let mut transparent_px = 0_usize;
-    let mut opaque_weight = 0.0_f32;
-    let mut weighted_lum = 0.0_f32;
-    for y in 0..rh {
-        for x in 0..rw {
-            let px = src_rgba.get_pixel(x, y);
-            if px[3] < 64 {
-                transparent_px += 1;
-            }
-            if px[3] >= 38 {
-                let a = px[3] as f32 / 255.0;
-                let lum = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
-                opaque_weight += a;
-                weighted_lum += lum * a;
-            }
-        }
-    }
-    let is_light_on_transparent = (transparent_px as f32 / (rw * rh).max(1) as f32) > 0.05
-        && opaque_weight > 0.0
-        && (weighted_lum / opaque_weight) > 205.0;
-    let (bg_r, bg_g, bg_b) = if is_light_on_transparent {
-        (24_u8, 28_u8, 36_u8)
-    } else {
-        (255_u8, 255_u8, 255_u8)
-    };
+    let (trimmed, is_full_bleed, edge_rgb, backdrop_rgb) = classify_and_trim_logo(&decoded)?;
 
     let s = size as usize;
     let mut out = vec![0_u8; s * s * 4];
-    for pixel in out.chunks_exact_mut(4) {
-        pixel[0] = bg_r;
-        pixel[1] = bg_g;
-        pixel[2] = bg_b;
-        pixel[3] = 255;
-    }
-    let ox = (size.saturating_sub(rw)) / 2;
-    let oy = (size.saturating_sub(rh)) / 2;
 
-    for y in 0..rh {
-        for x in 0..rw {
-            let px = src_rgba.get_pixel(x, y);
-            let a = px[3] as f32 / 255.0;
-            let inv = 1.0 - a;
-            let dx = (ox + x) as usize;
-            let dy = (oy + y) as usize;
-            let idx = (dy * s + dx) * 4;
-            out[idx] = (px[0] as f32 * a + bg_r as f32 * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 1] = (px[1] as f32 * a + bg_g as f32 * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 2] = (px[2] as f32 * a + bg_b as f32 * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 3] = 255;
+    if is_full_bleed {
+        let [bg_r, bg_g, bg_b] = edge_rgb;
+        let overscan = size.saturating_add(2);
+        let filled = trimmed
+            .resize_to_fill(overscan, overscan, FilterType::Lanczos3)
+            .crop_imm(1, 1, size, size)
+            .to_rgba8();
+        for y in 0..size {
+            for x in 0..size {
+                let px = filled.get_pixel(x, y);
+                let a = px[3] as f32 / 255.0;
+                let inv = 1.0 - a;
+                let idx = (y as usize * s + x as usize) * 4;
+                out[idx] = (px[0] as f32 * a + bg_r as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] =
+                    (px[1] as f32 * a + bg_g as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] =
+                    (px[2] as f32 * a + bg_b as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = 255;
+            }
+        }
+    } else {
+        let [bg_r, bg_g, bg_b] = backdrop_rgb;
+        for pixel in out.chunks_exact_mut(4) {
+            pixel[0] = bg_r;
+            pixel[1] = bg_g;
+            pixel[2] = bg_b;
+            pixel[3] = 255;
+        }
+        let inner = ((size as f32) * 0.64).round().max(1.0) as u32;
+        let resized = trimmed.resize(inner, inner, FilterType::Lanczos3);
+        let (rw, rh) = resized.dimensions();
+        let src_rgba = resized.to_rgba8();
+        let ox = (size.saturating_sub(rw)) / 2;
+        let oy = (size.saturating_sub(rh)) / 2;
+
+        for y in 0..rh {
+            for x in 0..rw {
+                let px = src_rgba.get_pixel(x, y);
+                let a = px[3] as f32 / 255.0;
+                let inv = 1.0 - a;
+                let dx = (ox + x) as usize;
+                let dy = (oy + y) as usize;
+                let idx = (dy * s + dx) * 4;
+                out[idx] = (px[0] as f32 * a + bg_r as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] =
+                    (px[1] as f32 * a + bg_g as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] =
+                    (px[2] as f32 * a + bg_b as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = 255;
+            }
         }
     }
 
@@ -1322,26 +1469,76 @@ mod tests {
 
     #[test]
     fn decode_circular_logo_creates_white_circle_with_transparent_corners() {
-        let png = encode_test_png(32, 32, Rgba([20, 120, 220, 255]));
-        let img = decode_circular_logo(&png, LOGO_DECODE_SIZE).expect("logo decode");
-        assert_eq!(
-            img.size,
-            [LOGO_DECODE_SIZE as usize, LOGO_DECODE_SIZE as usize]
-        );
+        let s = LOGO_DECODE_SIZE as usize;
 
-        // Top-left corner (0, 0) must be fully transparent outside the circle.
-        assert_eq!(img.pixels[0].a(), 0);
+        // 1. Full-bleed solid opaque icon fills edge-to-edge with zero white halo.
+        let solid_png = encode_test_png(32, 32, Rgba([20, 120, 220, 255]));
+        let solid_img = decode_circular_logo(&solid_png, LOGO_DECODE_SIZE).expect("solid decode");
+        assert_eq!(solid_img.size, [s, s]);
+        assert_eq!(solid_img.pixels[0].a(), 0);
+        let center_idx = (s / 2) * s + (s / 2);
+        assert_eq!(solid_img.pixels[center_idx].a(), 255);
+        let edge_idx = 2 * s + (s / 2);
+        assert_eq!(solid_img.pixels[edge_idx].r(), 20);
+        assert_eq!(solid_img.pixels[edge_idx].g(), 120);
+        assert_eq!(solid_img.pixels[edge_idx].b(), 220);
 
-        // Center pixel must be opaque.
-        let center_idx = (LOGO_DECODE_SIZE as usize / 2) * LOGO_DECODE_SIZE as usize
-            + (LOGO_DECODE_SIZE as usize / 2);
-        assert_eq!(img.pixels[center_idx].a(), 255);
+        // 2. Transparent dark brand mark gets centered in a white circular backdrop.
+        let mut mark = RgbaImage::new(32, 32);
+        for y in 8..24 {
+            for x in 8..24 {
+                mark.put_pixel(x, y, Rgba([20, 30, 40, 255]));
+            }
+        }
+        let mut mark_buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(mark)
+            .write_to(&mut mark_buf, ImageFormat::Png)
+            .unwrap();
+        let mark_img =
+            decode_circular_logo(&mark_buf.into_inner(), LOGO_DECODE_SIZE).expect("mark decode");
+        assert_eq!(mark_img.pixels[0].a(), 0);
+        assert_eq!(mark_img.pixels[edge_idx].r(), 255);
+        assert_eq!(mark_img.pixels[edge_idx].g(), 255);
+        assert_eq!(mark_img.pixels[edge_idx].b(), 255);
+    }
 
-        // Border pixel inside white ring at (size/2, 1) should be white.
-        let ring_idx = 1 * LOGO_DECODE_SIZE as usize + (LOGO_DECODE_SIZE as usize / 2);
-        assert_eq!(img.pixels[ring_idx].r(), 255);
-        assert_eq!(img.pixels[ring_idx].g(), 255);
-        assert_eq!(img.pixels[ring_idx].b(), 255);
+    #[test]
+    fn decode_circular_logo_fills_pre_masked_circle_and_rect_flag_without_white_bars() {
+        // Pre-masked circular green badge (transparent corners).
+        let mut circle = RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let dx = x as f32 - 31.5;
+                let dy = y as f32 - 31.5;
+                if (dx * dx + dy * dy).sqrt() <= 31.0 {
+                    circle.put_pixel(x, y, Rgba([119, 185, 0, 255]));
+                }
+            }
+        }
+        let mut cbuf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(circle)
+            .write_to(&mut cbuf, ImageFormat::Png)
+            .unwrap();
+        let cimg = decode_circular_logo(&cbuf.into_inner(), 64).expect("circle decode");
+        assert_eq!(cimg[(0, 0)].a(), 0);
+        let rim = cimg[(32, 2)];
+        assert!(rim.g() > 150 && rim.r() < 160 && rim.b() < 40, "unexpected rim: {rim:?}");
+
+        // Rectangular flag (128x77 opaque) centered in 128x128 transparent canvas.
+        let mut flag = RgbaImage::new(128, 128);
+        for y in 25..102 {
+            for x in 0..128 {
+                flag.put_pixel(x, y, Rgba([180, 20, 30, 255]));
+            }
+        }
+        let mut fbuf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(flag)
+            .write_to(&mut fbuf, ImageFormat::Png)
+            .unwrap();
+        let fimg = decode_circular_logo(&fbuf.into_inner(), 64).expect("flag decode");
+        assert_eq!(fimg[(0, 0)].a(), 0);
+        let f_rim = fimg[(32, 2)];
+        assert!(f_rim.r() > 150 && f_rim.g() < 60, "unexpected flag rim: {f_rim:?}");
     }
 
     #[test]

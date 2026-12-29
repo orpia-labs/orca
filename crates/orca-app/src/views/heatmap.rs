@@ -1659,6 +1659,11 @@ pub fn render_heatmap_view(
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    tp.circle_stroke(
+                        Pos2::new(cx, logo_cy),
+                        r,
+                        Stroke::new(0.8, Color32::from_white_alpha(55)),
+                    );
                 } else {
                     let (badge_bg, initials) = fallback_logo_badge(&node.item.symbol);
                     tp.circle_filled(Pos2::new(cx, logo_cy), r, badge_bg);
