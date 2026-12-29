@@ -4,6 +4,22 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.8.1] - 2026-12-29
+
+### Fixed
+
+- Matched TradingView-standard circular logo framing with 128px decode resolution, 4-case surface classification (eliminating white side slivers on full-bleed square icons and flags), and subtle heatmap tile rim.
+
+## [3.8.0] - 2026-12-29
+
+### Added
+
+- Hydrated backend-owned symbol metadata catalog and versioned VPS icon cache (`#16`).
+
+### Changed
+
+- Updated workspace package version to `3.8.0` (`#17`).
+
 ## [3.7.0] - 2026-12-29
 
 ### Added
