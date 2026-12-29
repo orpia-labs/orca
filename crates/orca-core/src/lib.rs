@@ -44,6 +44,27 @@ pub use pia::PiaService;
 /// Repaint hook invoked whenever background core state changes require a UI frame.
 pub type RepaintHook = Arc<dyn Fn() + Send + Sync>;
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CatalogSymbol {
+    pub symbol: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub asset_type: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub exchange: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon_hash: Option<String>,
+}
+
 /// High-level events pushed from [`CoreServices`] to the frontend shell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
@@ -57,6 +78,7 @@ pub enum CoreEvent {
         source: String,
     },
     SymbolsLoaded(Vec<String>),
+    SymbolCatalogLoaded(Vec<CatalogSymbol>),
     PricesLoaded(serde_json::Value),
     OrderbookLoaded {
         symbol: String,

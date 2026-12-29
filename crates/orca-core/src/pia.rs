@@ -1116,6 +1116,11 @@ impl PiaService {
         .await
     }
 
+    pub fn resolve_asset_url(&self, raw_path_or_url: &str) -> Option<String> {
+        let (_, base_url, _) = crate::auth::resolve_credentials();
+        resolve_asset_url_with_base(&base_url, raw_path_or_url)
+    }
+
     pub async fn get_fear_greed(&self) -> Result<serde_json::Value, String> {
         get_pia_client()?
             .get_fear_greed()
@@ -1230,6 +1235,36 @@ impl PiaService {
             handle.abort();
         }
     }
+}
+
+/// Resolves backend-relative `/assets/icons/...` paths against `base_url` or validates `https://` URLs.
+pub fn resolve_asset_url_with_base(base_url: &str, raw_path_or_url: &str) -> Option<String> {
+    let trimmed = raw_path_or_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    if trimmed.starts_with("/assets/icons/") {
+        if trimmed.contains("..") || trimmed.contains('\\') {
+            return None;
+        }
+        let clean_base = base_url.trim().trim_end_matches('/');
+        if clean_base.is_empty() {
+            return None;
+        }
+        let candidate = format!("{clean_base}{trimmed}");
+        let parsed = url::Url::parse(&candidate).ok()?;
+        if matches!(parsed.scheme(), "https" | "http") {
+            return Some(parsed.to_string());
+        }
+        return None;
+    }
+    if trimmed.starts_with("https://") {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        if parsed.scheme() == "https" && parsed.host_str().is_some() {
+            return Some(parsed.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1649,5 +1684,38 @@ pub(crate) mod tests {
             RealtimeEvent::TickBatch { active_ticks, other_events, .. }
             if active_ticks.len() == 1 && other_events.len() == 1
         )));
+    }
+
+    #[test]
+    fn resolve_asset_url_handles_relative_icons_and_rejects_traversal() {
+        assert_eq!(
+            resolve_asset_url_with_base(
+                "https://api-engine.wign.dev/",
+                "/assets/icons/bbca_jk-0123456789ab.png"
+            ),
+            Some("https://api-engine.wign.dev/assets/icons/bbca_jk-0123456789ab.png".to_string())
+        );
+        assert_eq!(
+            resolve_asset_url_with_base(
+                "https://api-engine.wign.dev",
+                "https://cdn.example.com/icons/btc.png"
+            ),
+            Some("https://cdn.example.com/icons/btc.png".to_string())
+        );
+        assert_eq!(
+            resolve_asset_url_with_base(
+                "https://api-engine.wign.dev",
+                "/assets/icons/../secret-0123456789ab.png"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_asset_url_with_base("https://api-engine.wign.dev", "http://insecure.local/x.png"),
+            None
+        );
+        assert_eq!(
+            resolve_asset_url_with_base("https://api-engine.wign.dev", "javascript:alert(1)"),
+            None
+        );
     }
 }

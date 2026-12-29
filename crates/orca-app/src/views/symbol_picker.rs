@@ -273,6 +273,103 @@ fn classify_symbol(raw: &str) -> (SymbolType, &'static str, String) {
     (SymbolType::Stock, "EQUITIES", desc)
 }
 
+pub fn build_instruments_from_catalog(catalog: &[orca_core::CatalogSymbol]) -> Vec<Instrument> {
+    let mut by_key: std::collections::HashMap<String, &orca_core::CatalogSymbol> =
+        std::collections::HashMap::with_capacity(catalog.len());
+    let mut ordered_keys: Vec<String> = Vec::with_capacity(catalog.len());
+    for entry in catalog {
+        let clean = entry.symbol.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let key = clean.to_ascii_uppercase();
+        if let std::collections::hash_map::Entry::Vacant(slot) = by_key.entry(key.clone()) {
+            slot.insert(entry);
+            ordered_keys.push(key);
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut final_entries: Vec<&orca_core::CatalogSymbol> = Vec::with_capacity(ordered_keys.len());
+    for priority in PRIORITY_SYMBOLS {
+        let pkey = priority.to_ascii_uppercase();
+        if let Some(entry) = by_key.get(&pkey) {
+            if seen.insert(pkey) {
+                final_entries.push(*entry);
+            }
+        }
+    }
+    let mut rest_keys: Vec<String> = ordered_keys
+        .into_iter()
+        .filter(|k| !seen.contains(k))
+        .collect();
+    rest_keys.sort();
+    for key in rest_keys {
+        if let Some(entry) = by_key.get(&key) {
+            if seen.insert(key) {
+                final_entries.push(*entry);
+            }
+        }
+    }
+
+    final_entries
+        .into_iter()
+        .map(|entry| {
+            let symbol = entry.symbol.trim().to_string();
+            let (fallback_kind, fallback_exchange, fallback_desc) = classify_symbol(&symbol);
+            let kind = entry
+                .asset_type
+                .as_deref()
+                .and_then(symbol_type_from_backend)
+                .unwrap_or(fallback_kind);
+            let exchange = entry
+                .exchange
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_exchange);
+            let description = entry
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    entry
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    entry
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&symbol))
+                })
+                .unwrap_or(fallback_desc.as_str());
+
+            Instrument::new(symbol.clone())
+                .with_symbol_type(kind)
+                .with_exchange(exchange)
+                .with_description(description)
+                .with_logo(crate::views::monitor::logos::symbol_logo_uri(&symbol))
+        })
+        .collect()
+}
+
+fn symbol_type_from_backend(raw: &str) -> Option<SymbolType> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "crypto" => Some(SymbolType::Crypto),
+        "forex" => Some(SymbolType::Forex),
+        "index" => Some(SymbolType::Index),
+        "stock" | "equity" | "fund" => Some(SymbolType::Stock),
+        "commodity" | "metal" => Some(SymbolType::Commodity),
+        "bond" | "rates" => Some(SymbolType::Bond),
+        _ => None,
+    }
+}
+
 /// Converts ORCA's loaded catalog symbols into categorized [`Instrument`] metadata
 /// for `egui_charts::ui::top_toolbar::components::SymbolSearchDialog`.
 pub fn build_instruments(symbols: &[String]) -> Vec<Instrument> {
@@ -401,5 +498,44 @@ mod tests {
         assert_eq!(aapl.symbol_type, Some(SymbolType::Stock));
         assert_eq!(aapl.exchange.as_deref(), Some("EQUITIES"));
         assert_eq!(aapl.description.as_deref(), Some("Apple Inc."));
+    }
+
+    #[test]
+    fn build_instruments_from_catalog_prefers_backend_metadata_with_fallback() {
+        let catalog = vec![
+            orca_core::CatalogSymbol {
+                symbol: "BBCA.JK".into(),
+                name: Some("Bank Central Asia Tbk".into()),
+                display_name: Some("Bank Central Asia Tbk".into()),
+                asset_type: Some("stock".into()),
+                group: Some("IDX".into()),
+                exchange: Some("IDX".into()),
+                description: Some("Indonesian banking leader".into()),
+                icon_url: Some("https://api-engine.wign.dev/assets/icons/bbca_jk-0123456789ab.png".into()),
+                icon_hash: Some("0123456789ab".into()),
+            },
+            orca_core::CatalogSymbol {
+                symbol: "EURUSD".into(),
+                name: Some("EURUSD".into()),
+                display_name: None,
+                asset_type: None,
+                group: None,
+                exchange: None,
+                description: None,
+                icon_url: None,
+                icon_hash: None,
+            },
+        ];
+
+        let instruments = build_instruments_from_catalog(&catalog);
+        let bbca = instruments.iter().find(|i| i.symbol == "BBCA.JK").unwrap();
+        assert_eq!(bbca.symbol_type, Some(SymbolType::Stock));
+        assert_eq!(bbca.exchange.as_deref(), Some("IDX"));
+        assert_eq!(bbca.description.as_deref(), Some("Bank Central Asia Tbk"));
+
+        let eur = instruments.iter().find(|i| i.symbol == "EURUSD").unwrap();
+        assert_eq!(eur.symbol_type, Some(SymbolType::Forex));
+        assert_eq!(eur.exchange.as_deref(), Some("FOREX"));
+        assert_eq!(eur.description.as_deref(), Some("Euro / US Dollar"));
     }
 }
