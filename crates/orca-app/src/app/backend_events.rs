@@ -66,8 +66,10 @@ impl OrcaApp {
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
-            match load_all_symbols(&pia).await {
-                Ok(syms) if !syms.is_empty() => events.emit(CoreEvent::SymbolsLoaded(syms)),
+            match load_symbol_catalog(&pia).await {
+                Ok(catalog) if !catalog.is_empty() => {
+                    events.emit(CoreEvent::SymbolCatalogLoaded(catalog));
+                }
                 Ok(_) => {}
                 Err(err) => {
                     if !cancel.load(Ordering::SeqCst) {
@@ -217,6 +219,65 @@ impl OrcaApp {
                             bars.len()
                         ),
                     );
+                }
+                CoreEvent::SymbolCatalogLoaded(catalog) => {
+                    let count = catalog.len();
+                    let previous_symbol = self.active_symbol.clone();
+                    let mut icon_map = HashMap::new();
+                    let mut syms = Vec::with_capacity(count);
+                    for entry in &catalog {
+                        let sym = entry.symbol.trim().to_string();
+                        if !sym.is_empty() {
+                            if let (Some(url), Some(hash)) =
+                                (entry.icon_url.as_ref(), entry.icon_hash.as_ref())
+                            {
+                                icon_map.insert(
+                                    crate::views::monitor::logos::normalize_logo_key(&sym),
+                                    crate::views::monitor::logos::BackendIconSpec {
+                                        url: url.clone(),
+                                        hash: hash.clone(),
+                                    },
+                                );
+                            }
+                            syms.push(sym);
+                        }
+                    }
+                    let changed_icons = self.logo_loader.sync_backend_icons(icon_map);
+                    for changed in &changed_icons {
+                        self.monitor.symbol_logos.invalidate(changed);
+                    }
+                    self.symbols = syms;
+                    self.symbol_instruments =
+                        crate::views::symbol_picker::build_instruments_from_catalog(&catalog);
+                    if (self.active_symbol.is_empty()
+                        || !self.symbols.iter().any(|s| s == &self.active_symbol))
+                        && !self.symbols.is_empty()
+                    {
+                        if let Some(first_priority) = PRIORITY_SYMBOLS
+                            .iter()
+                            .find(|p| self.symbols.iter().any(|s| s == *p))
+                        {
+                            self.active_symbol = (*first_priority).to_string();
+                        } else {
+                            self.active_symbol = self.symbols[0].clone();
+                        }
+                    }
+                    if self.active_symbol != previous_symbol {
+                        self.fetch_active_candles();
+                    }
+                    self.macro_desk
+                        .hydrate_from_db(self.core.db(), &self.symbols);
+                    if self.active_view == ViewId::Macro {
+                        self.spawn_macro_desk_fetches(false);
+                    }
+                    self.push_log(
+                        "INFO",
+                        format!(
+                            "Loaded {count} instruments from PIA catalog ({} icon updates)",
+                            changed_icons.len()
+                        ),
+                    );
+                    self.enqueue_daily_change_targets();
                 }
                 CoreEvent::SymbolsLoaded(syms) => {
                     let count = syms.len();

@@ -269,6 +269,8 @@ pub struct OrcaApp {
     last_geometry_sync: Instant,
     login_bg_tex: Option<egui::TextureHandle>,
     logo_loader_offline: Arc<AtomicBool>,
+    backend_icons: crate::views::monitor::logos::BackendIconRegistry,
+    logo_loader: Arc<OrcaSymbolLogoLoader>,
     pub offline_preview: bool,
     pub chart_panel: OrcaChartPanel,
     pub monitor: MonitorState,
@@ -382,16 +384,22 @@ impl OrcaApp {
         let ctx_repaint = ctx.clone();
         let repaint: RepaintHook = Arc::new(move || ctx_repaint.request_repaint());
         let logo_loader_offline = Arc::new(AtomicBool::new(false));
-        ctx.loaders()
-            .texture
-            .lock()
-            .retain(|loader| loader.id() != OrcaSymbolLogoLoader::LOADER_ID);
-        ctx.add_texture_loader(Arc::new(OrcaSymbolLogoLoader::new(
+        let backend_icons: crate::views::monitor::logos::BackendIconRegistry =
+            Arc::new(std::sync::RwLock::new(HashMap::new()));
+        let logo_loader = Arc::new(OrcaSymbolLogoLoader::new(
             core.paths().app_data_dir().to_path_buf(),
             Some(Arc::clone(&core)),
             Some(Arc::clone(&repaint)),
             Arc::clone(&logo_loader_offline),
-        )));
+            Arc::clone(&backend_icons),
+        ));
+        ctx.loaders()
+            .texture
+            .lock()
+            .retain(|loader| loader.id() != OrcaSymbolLogoLoader::LOADER_ID);
+        ctx.add_texture_loader(
+            Arc::clone(&logo_loader) as Arc<dyn egui::load::TextureLoader + Send + Sync>
+        );
 
         let (initial_symbol, initial_tf) = load_last_chart_from_db(&core);
         let initial_symbols: Vec<String> =
@@ -561,6 +569,8 @@ impl OrcaApp {
             last_geometry_sync: Instant::now(),
             login_bg_tex: None,
             logo_loader_offline,
+            backend_icons,
+            logo_loader,
             offline_preview: false,
             chart_panel,
             monitor,
@@ -966,8 +976,8 @@ fn build_alpha_drawing_toolbar() -> DrawingToolbar {
     toolbar
 }
 
-async fn load_all_symbols(pia: &PiaService) -> Result<Vec<String>, String> {
-    let mut symbols = Vec::new();
+async fn load_symbol_catalog(pia: &PiaService) -> Result<Vec<orca_core::CatalogSymbol>, String> {
+    let mut catalog: Vec<orca_core::CatalogSymbol> = Vec::new();
     let mut offset = 0_u32;
     let page_size = 500_u32;
     loop {
@@ -977,19 +987,43 @@ async fn load_all_symbols(pia: &PiaService) -> Result<Vec<String>, String> {
         };
         let page_count = items.len() as u32;
         for item in items {
-            if let Some(sym) = item.get("symbol").and_then(|v| v.as_str()) {
-                let clean = sym.trim();
-                if !clean.is_empty() && !symbols.iter().any(|existing| existing == clean) {
-                    symbols.push(clean.to_string());
-                }
+            let Some(sym) = item.get("symbol").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let clean = sym.trim();
+            if clean.is_empty()
+                || catalog
+                    .iter()
+                    .any(|existing| existing.symbol.eq_ignore_ascii_case(clean))
+            {
+                continue;
             }
+            let opt_str = |key: &str| {
+                item.get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let icon_url = opt_str("icon_url").and_then(|raw| pia.resolve_asset_url(&raw));
+            catalog.push(orca_core::CatalogSymbol {
+                symbol: clean.to_string(),
+                name: opt_str("name"),
+                display_name: opt_str("display_name"),
+                asset_type: opt_str("asset_type"),
+                group: opt_str("group"),
+                exchange: opt_str("exchange"),
+                description: opt_str("description"),
+                icon_url,
+                icon_hash: opt_str("icon_hash"),
+            });
         }
         let total = page.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        if page_count == 0 || (total > 0 && symbols.len() as u32 >= total) || page_count < page_size
+        if page_count == 0 || (total > 0 && catalog.len() as u32 >= total) || page_count < page_size
         {
             break;
         }
         offset = offset.saturating_add(page_size);
     }
-    Ok(symbols)
+    Ok(catalog)
 }

@@ -20,6 +20,121 @@ const LOADER_MAX_CONCURRENT: usize = 12;
 
 pub type LogoFetchOutcome = (String, Result<egui::ColorImage, String>);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendIconSpec {
+    pub url: String,
+    pub hash: String,
+}
+
+pub type BackendIconRegistry = Arc<std::sync::RwLock<HashMap<String, BackendIconSpec>>>;
+
+pub fn lookup_backend_icon(
+    registry: &BackendIconRegistry,
+    symbol: &str,
+) -> Option<BackendIconSpec> {
+    let norm = normalize_logo_key(symbol);
+    let base = strip_market_suffix(&norm);
+    let guard = registry.read().ok()?;
+    guard.get(&norm).or_else(|| guard.get(base)).cloned()
+}
+
+fn has_exact_backend_icon(registry: &BackendIconRegistry, key: &str) -> bool {
+    registry
+        .read()
+        .ok()
+        .is_some_and(|reg| reg.contains_key(key))
+}
+
+fn safe_remote_symbol_key(symbol: &str) -> Option<String> {
+    let mut out = String::with_capacity(symbol.len().min(48));
+    for c in normalize_logo_key(symbol).chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn is_safe_hash(hash: &str) -> bool {
+    !hash.is_empty()
+        && hash.len() <= 32
+        && hash.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Loads a hash-versioned backend icon cached under `<app_data_dir>/symbol-icons/remote/`.
+pub fn load_remote_cached_logo_bytes(
+    symbol: &str,
+    hash: &str,
+    app_data_dir: &Path,
+) -> Option<Vec<u8>> {
+    let safe_sym = safe_remote_symbol_key(symbol)?;
+    if !is_safe_hash(hash) {
+        return None;
+    }
+    let path = app_data_dir
+        .join("symbol-icons")
+        .join("remote")
+        .join(format!("{safe_sym}-{hash}.png"));
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOCAL_LOGO_BYTES {
+        return None;
+    }
+    std::fs::read(&path).ok().filter(|b| !b.is_empty())
+}
+
+/// Atomically stores a hash-versioned backend icon and prunes older hashes for the same symbol.
+pub fn save_remote_cached_logo_bytes(
+    symbol: &str,
+    hash: &str,
+    app_data_dir: &Path,
+    bytes: &[u8],
+) {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_LOCAL_LOGO_BYTES {
+        return;
+    }
+    let Some(safe_sym) = safe_remote_symbol_key(symbol) else {
+        return;
+    };
+    if !is_safe_hash(hash) {
+        return;
+    }
+    let dir = app_data_dir.join("symbol-icons").join("remote");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let filename = format!("{safe_sym}-{hash}.png");
+    let target = dir.join(&filename);
+    let tmp = dir.join(format!(".{filename}.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        #[cfg(windows)]
+        if target.exists() {
+            let _ = std::fs::remove_file(&target);
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+    }
+    let prefix = format!("{safe_sym}-");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str != filename && name_str.starts_with(&prefix) && name_str.ends_with(".png") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 pub fn symbol_logo_uri(symbol: &str) -> String {
     format!("{SYMBOL_LOGO_URI_PREFIX}{}", normalize_logo_key(symbol))
 }
@@ -533,6 +648,13 @@ impl SymbolLogoCache {
         self.tx.clone()
     }
 
+    pub fn invalidate(&mut self, symbol: &str) {
+        let key = normalize_logo_key(symbol);
+        let base = strip_market_suffix(&key).to_string();
+        self.entries.remove(&key);
+        self.entries.remove(&base);
+    }
+
     fn bump_seq(&mut self) -> u64 {
         self.seq = self.seq.saturating_add(1);
         self.seq
@@ -737,6 +859,7 @@ pub struct OrcaSymbolLogoLoader {
     core: Option<Arc<orca_core::CoreServices>>,
     repaint: Option<orca_core::RepaintHook>,
     offline_preview: Arc<AtomicBool>,
+    backend_icons: BackendIconRegistry,
 }
 
 impl OrcaSymbolLogoLoader {
@@ -747,6 +870,7 @@ impl OrcaSymbolLogoLoader {
         core: Option<Arc<orca_core::CoreServices>>,
         repaint: Option<orca_core::RepaintHook>,
         offline_preview: Arc<AtomicBool>,
+        backend_icons: BackendIconRegistry,
     ) -> Self {
         Self {
             cache: Arc::new(Mutex::new(LoaderCache::new(
@@ -757,7 +881,47 @@ impl OrcaSymbolLogoLoader {
             core,
             repaint,
             offline_preview,
+            backend_icons,
         }
+    }
+
+    /// Replaces the backend icon registry and evicts any changed, added, or removed entries
+    /// from the texture cache so `egui` reloads updated icons immediately.
+    pub fn sync_backend_icons(&self, next: HashMap<String, BackendIconSpec>) -> Vec<String> {
+        let normalized: HashMap<String, BackendIconSpec> = next
+            .into_iter()
+            .filter_map(|(sym, spec)| {
+                let key = normalize_logo_key(&sym);
+                (!key.is_empty() && !spec.url.is_empty() && is_safe_hash(&spec.hash))
+                    .then_some((key, spec))
+            })
+            .collect();
+
+        let mut changed = Vec::new();
+        if let Ok(mut reg) = self.backend_icons.write() {
+            for (k, v) in &normalized {
+                if reg.get(k) != Some(v) {
+                    changed.push(k.clone());
+                }
+            }
+            for k in reg.keys() {
+                if !normalized.contains_key(k) {
+                    changed.push(k.clone());
+                }
+            }
+            *reg = normalized;
+        }
+
+        if !changed.is_empty() {
+            if let Ok(mut cache) = self.cache.lock() {
+                let changed_canon: HashSet<String> =
+                    changed.iter().map(|sym| canonical_loader_key(sym)).collect();
+                cache
+                    .entries
+                    .retain(|existing, _| !changed_canon.contains(&canonical_loader_key(existing)));
+            }
+        }
+        changed
     }
 
     fn spawn_async_fetch(
@@ -814,6 +978,7 @@ impl OrcaSymbolLogoLoader {
 
         let cache = Arc::clone(&self.cache);
         let app_data_dir = self.app_data_dir.clone();
+        let backend_icons = Arc::clone(&self.backend_icons);
         let cancel = core.cancel_flag();
         let repaint = self.repaint.clone();
         let egui_ctx = ctx.clone();
@@ -827,54 +992,97 @@ impl OrcaSymbolLogoLoader {
                 return;
             }
 
-            let sym_local = key_task.clone();
-            let dir_local = app_data_dir.clone();
-            let local_img = tokio::task::spawn_blocking(move || {
-                load_local_logo_bytes(&sym_local, Some(&dir_local))
-                    .and_then(|bytes| decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok())
-            })
-            .await
-            .ok()
-            .flatten();
+            let backend_spec = lookup_backend_icon(&backend_icons, &key_task);
+            let mut decoded: Option<egui::ColorImage> = None;
 
-            let decoded = if let Some(img) = local_img {
-                Some(img)
-            } else if offline || cfg!(test) {
-                None
-            } else {
-                let mut found = None;
-                for url in cdn_logo_candidates(&key_task) {
-                    if cancel.load(Ordering::SeqCst) {
-                        if let Ok(mut guard) = cache.lock() {
-                            guard.entries.remove(&key_task);
+            if let Some(spec) = backend_spec {
+                let sym_cache = key_task.clone();
+                let hash_cache = spec.hash.clone();
+                let dir_cache = app_data_dir.clone();
+                let cached_img = tokio::task::spawn_blocking(move || {
+                    load_remote_cached_logo_bytes(&sym_cache, &hash_cache, &dir_cache)
+                        .and_then(|bytes| decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok())
+                })
+                .await
+                .ok()
+                .flatten();
+
+                if let Some(img) = cached_img {
+                    decoded = Some(img);
+                } else if !offline && !cfg!(test) {
+                    if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&spec.url).await {
+                        if !cancel.load(Ordering::SeqCst) {
+                            let sym_save = key_task.clone();
+                            let hash_save = spec.hash.clone();
+                            let dir_save = app_data_dir.clone();
+                            decoded = tokio::task::spawn_blocking(move || {
+                                let img = decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok()?;
+                                save_remote_cached_logo_bytes(
+                                    &sym_save,
+                                    &hash_save,
+                                    &dir_save,
+                                    &bytes,
+                                );
+                                Some(img)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
                         }
-                        return;
                     }
-                    if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&url).await {
+                }
+            }
+
+            if decoded.is_none() {
+                let sym_local = key_task.clone();
+                let dir_local = app_data_dir.clone();
+                let local_img = tokio::task::spawn_blocking(move || {
+                    load_local_logo_bytes(&sym_local, Some(&dir_local))
+                        .and_then(|bytes| decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok())
+                })
+                .await
+                .ok()
+                .flatten();
+
+                decoded = if let Some(img) = local_img {
+                    Some(img)
+                } else if offline || cfg!(test) {
+                    None
+                } else {
+                    let mut found = None;
+                    for url in cdn_logo_candidates(&key_task) {
                         if cancel.load(Ordering::SeqCst) {
                             if let Ok(mut guard) = cache.lock() {
                                 guard.entries.remove(&key_task);
                             }
                             return;
                         }
-                        let sym_save = key_task.clone();
-                        let dir_save = app_data_dir.clone();
-                        let img = tokio::task::spawn_blocking(move || {
-                            let img = decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok()?;
-                            save_cached_logo_bytes(&sym_save, &dir_save, &bytes);
-                            Some(img)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        if let Some(img) = img {
-                            found = Some(img);
-                            break;
+                        if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&url).await {
+                            if cancel.load(Ordering::SeqCst) {
+                                if let Ok(mut guard) = cache.lock() {
+                                    guard.entries.remove(&key_task);
+                                }
+                                return;
+                            }
+                            let sym_save = key_task.clone();
+                            let dir_save = app_data_dir.clone();
+                            let img = tokio::task::spawn_blocking(move || {
+                                let img = decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok()?;
+                                save_cached_logo_bytes(&sym_save, &dir_save, &bytes);
+                                Some(img)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some(img) = img {
+                                found = Some(img);
+                                break;
+                            }
                         }
                     }
-                }
-                found
-            };
+                    found
+                };
+            }
 
             if cancel.load(Ordering::SeqCst) {
                 if let Ok(mut guard) = cache.lock() {
@@ -925,10 +1133,15 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
         let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) else {
             return Err(egui::load::LoadError::NotSupported);
         };
-        let key = canonical_loader_key(raw);
-        if key.is_empty() {
+        let exact_key = normalize_logo_key(raw);
+        if exact_key.is_empty() {
             return Err(egui::load::LoadError::Loading("empty symbol".into()));
         }
+        let key = if has_exact_backend_icon(&self.backend_icons, &exact_key) {
+            exact_key
+        } else {
+            canonical_loader_key(raw)
+        };
 
         let try_sync_local = {
             let Ok(mut cache) = self.cache.lock() else {
@@ -965,6 +1178,27 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
         };
 
         if try_sync_local {
+            if let Some(spec) = lookup_backend_icon(&self.backend_icons, &key) {
+                if let Some(bytes) =
+                    load_remote_cached_logo_bytes(&key, &spec.hash, &self.app_data_dir)
+                {
+                    if let Ok(color_image) = decode_circular_logo(&bytes, LOGO_DECODE_SIZE) {
+                        let tex = ctx.load_texture(
+                            format!("orca-symbol-logo:{key}"),
+                            color_image,
+                            texture_options,
+                        );
+                        let texture = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                        if let Ok(mut cache) = self.cache.lock() {
+                            cache.insert_entry(key, LoaderEntry::Ready(tex));
+                        }
+                        return Ok(egui::load::TexturePoll::Ready { texture });
+                    }
+                }
+                if !self.offline_preview.load(Ordering::Relaxed) && self.core.is_some() {
+                    return self.spawn_async_fetch(ctx, key, texture_options);
+                }
+            }
             if let Some(bytes) = load_local_logo_bytes(&key, Some(&self.app_data_dir)) {
                 if let Ok(color_image) = decode_circular_logo(&bytes, LOGO_DECODE_SIZE) {
                     let tex = ctx.load_texture(
@@ -996,9 +1230,11 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
 
     fn forget(&self, uri: &str) {
         if let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) {
-            let key = canonical_loader_key(raw);
+            let exact_key = normalize_logo_key(raw);
+            let canon_key = canonical_loader_key(raw);
             if let Ok(mut cache) = self.cache.lock() {
-                cache.entries.remove(&key);
+                cache.entries.remove(&exact_key);
+                cache.entries.remove(&canon_key);
             }
         }
     }
@@ -1167,6 +1403,7 @@ mod tests {
             None,
             None,
             Arc::new(AtomicBool::new(true)),
+            Arc::new(std::sync::RwLock::new(HashMap::new())),
         );
 
         let unsupported = loader.load(
@@ -1253,6 +1490,7 @@ mod tests {
             None,
             None,
             Arc::new(AtomicBool::new(true)),
+            Arc::new(std::sync::RwLock::new(HashMap::new())),
         );
 
         let load_id = |sym: &str| match loader
@@ -1275,5 +1513,101 @@ mod tests {
         assert_eq!(perp_id, spot_id);
         assert_eq!(spot_id, base_id);
         assert_eq!(loader.cache.lock().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn versioned_remote_cache_saves_replaces_and_prunes_old_hashes() {
+        let dir = std::env::temp_dir().join(format!(
+            "orca-remote-icon-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        save_remote_cached_logo_bytes("BBCA.JK", "111111111111", &dir, b"v1");
+        assert_eq!(
+            load_remote_cached_logo_bytes("BBCA.JK", "111111111111", &dir).as_deref(),
+            Some(&b"v1"[..])
+        );
+        save_remote_cached_logo_bytes("BBCA.JK", "222222222222", &dir, b"v2");
+        assert!(load_remote_cached_logo_bytes("BBCA.JK", "111111111111", &dir).is_none());
+        assert_eq!(
+            load_remote_cached_logo_bytes("BBCA.JK", "222222222222", &dir).as_deref(),
+            Some(&b"v2"[..])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_backend_icons_evicts_changed_and_removed_symbols() {
+        use egui::load::TextureLoader;
+
+        let ctx = egui::Context::default();
+        let registry: BackendIconRegistry = Arc::new(std::sync::RwLock::new(HashMap::new()));
+        let loader = OrcaSymbolLogoLoader::new(
+            std::env::temp_dir().join("orca-logo-sync-test"),
+            None,
+            None,
+            Arc::new(AtomicBool::new(true)),
+            Arc::clone(&registry),
+        );
+        let _ = loader.load(
+            &ctx,
+            &symbol_logo_uri("BTCUSDT_PERP"),
+            egui::TextureOptions::LINEAR,
+            egui::SizeHint::default(),
+        );
+        assert_eq!(loader.cache.lock().unwrap().entries.len(), 1);
+
+        let mut next = HashMap::new();
+        next.insert(
+            "BTCUSDT".to_string(),
+            BackendIconSpec {
+                url: "https://api-engine.wign.dev/assets/icons/btcusdt-111111111111.png".into(),
+                hash: "111111111111".into(),
+            },
+        );
+        let changed = loader.sync_backend_icons(next);
+        assert!(changed.contains(&"BTCUSDT".to_string()));
+        assert_eq!(loader.cache.lock().unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn suffixed_backend_icon_loads_from_remote_cache_without_stripping_suffix() {
+        use egui::load::{TextureLoader, TexturePoll};
+
+        let dir = std::env::temp_dir().join(format!(
+            "orca-suffixed-backend-icon-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let png = encode_test_png(32, 32, Rgba([10, 200, 120, 255]));
+        save_remote_cached_logo_bytes("BTCUSDT_PERP", "abcdef012345", &dir, &png);
+
+        let registry: BackendIconRegistry = Arc::new(std::sync::RwLock::new(HashMap::new()));
+        registry.write().unwrap().insert(
+            "BTCUSDT_PERP".to_string(),
+            BackendIconSpec {
+                url: "https://api-engine.wign.dev/assets/icons/btcusdt_perp-abcdef012345.png"
+                    .into(),
+                hash: "abcdef012345".into(),
+            },
+        );
+        let ctx = egui::Context::default();
+        let loader = OrcaSymbolLogoLoader::new(
+            dir.clone(),
+            None,
+            None,
+            Arc::new(AtomicBool::new(true)),
+            registry,
+        );
+
+        let res = loader.load(
+            &ctx,
+            &symbol_logo_uri("BTCUSDT_PERP"),
+            egui::TextureOptions::LINEAR,
+            egui::SizeHint::default(),
+        );
+        assert!(matches!(res, Ok(TexturePoll::Ready { .. })));
+        assert!(loader.cache.lock().unwrap().entries.contains_key("BTCUSDT_PERP"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

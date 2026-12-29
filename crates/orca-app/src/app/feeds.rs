@@ -330,64 +330,127 @@ impl OrcaApp {
             let cancel = self.core.cancel_flag();
             let repaint = Arc::clone(&self.repaint);
             let data_dir = app_data_dir.clone();
+            let backend_icons = Arc::clone(&self.backend_icons);
             self.core.spawn(async move {
                 if cancel.load(Ordering::SeqCst) {
                     return;
                 }
-                let sym_local = symbol.clone();
-                let dir_local = data_dir.clone();
-                let local_outcome = tokio::task::spawn_blocking(move || {
-                    crate::views::monitor::logos::load_local_logo_bytes(
-                        &sym_local,
-                        Some(&dir_local),
-                    )
-                    .map(|bytes| {
-                        crate::views::monitor::logos::decode_circular_logo(
-                            &bytes,
-                            crate::views::monitor::logos::LOGO_DECODE_SIZE,
-                        )
-                    })
-                })
-                .await
-                .ok()
-                .flatten();
 
-                let outcome = if let Some(res) = local_outcome {
-                    res
-                } else if offline_preview {
-                    Err("Offline preview: no local logo".to_string())
-                } else {
-                    let mut final_res = Err("No logo found".to_string());
-                    for url in crate::views::monitor::logos::cdn_logo_candidates(&symbol) {
-                        if cancel.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&url).await {
+                let mut outcome: Option<Result<egui::ColorImage, String>> = None;
+                if let Some(spec) =
+                    crate::views::monitor::logos::lookup_backend_icon(&backend_icons, &symbol)
+                {
+                    let sym_cache = symbol.clone();
+                    let hash_cache = spec.hash.clone();
+                    let dir_cache = data_dir.clone();
+                    let cached = tokio::task::spawn_blocking(move || {
+                        crate::views::monitor::logos::load_remote_cached_logo_bytes(
+                            &sym_cache,
+                            &hash_cache,
+                            &dir_cache,
+                        )
+                        .map(|bytes| {
+                            crate::views::monitor::logos::decode_circular_logo(
+                                &bytes,
+                                crate::views::monitor::logos::LOGO_DECODE_SIZE,
+                            )
+                        })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if let Some(Ok(img)) = cached {
+                        outcome = Some(Ok(img));
+                    } else if !offline_preview {
+                        if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&spec.url).await
+                        {
                             if cancel.load(Ordering::SeqCst) {
                                 return;
                             }
                             let sym_save = symbol.clone();
+                            let hash_save = spec.hash.clone();
                             let dir_save = data_dir.clone();
-                            let decoded = tokio::task::spawn_blocking(move || {
+                            if let Ok(Ok(img)) = tokio::task::spawn_blocking(move || {
                                 let img = crate::views::monitor::logos::decode_circular_logo(
                                     &bytes,
                                     crate::views::monitor::logos::LOGO_DECODE_SIZE,
                                 )?;
-                                crate::views::monitor::logos::save_cached_logo_bytes(
+                                crate::views::monitor::logos::save_remote_cached_logo_bytes(
                                     &sym_save,
+                                    &hash_save,
                                     &dir_save,
                                     &bytes,
                                 );
                                 Ok::<_, String>(img)
                             })
-                            .await;
-                            if let Ok(Ok(img)) = decoded {
-                                final_res = Ok(img);
-                                break;
+                            .await
+                            {
+                                outcome = Some(Ok(img));
                             }
                         }
                     }
-                    final_res
+                }
+
+                let outcome = if let Some(res) = outcome {
+                    res
+                } else {
+                    let sym_local = symbol.clone();
+                    let dir_local = data_dir.clone();
+                    let local_outcome = tokio::task::spawn_blocking(move || {
+                        crate::views::monitor::logos::load_local_logo_bytes(
+                            &sym_local,
+                            Some(&dir_local),
+                        )
+                        .map(|bytes| {
+                            crate::views::monitor::logos::decode_circular_logo(
+                                &bytes,
+                                crate::views::monitor::logos::LOGO_DECODE_SIZE,
+                            )
+                        })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if let Some(res) = local_outcome {
+                        res
+                    } else if offline_preview {
+                        Err("Offline preview: no local logo".to_string())
+                    } else {
+                        let mut final_res = Err("No logo found".to_string());
+                        for url in crate::views::monitor::logos::cdn_logo_candidates(&symbol) {
+                            if cancel.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&url).await
+                            {
+                                if cancel.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                let sym_save = symbol.clone();
+                                let dir_save = data_dir.clone();
+                                let decoded = tokio::task::spawn_blocking(move || {
+                                    let img = crate::views::monitor::logos::decode_circular_logo(
+                                        &bytes,
+                                        crate::views::monitor::logos::LOGO_DECODE_SIZE,
+                                    )?;
+                                    crate::views::monitor::logos::save_cached_logo_bytes(
+                                        &sym_save,
+                                        &dir_save,
+                                        &bytes,
+                                    );
+                                    Ok::<_, String>(img)
+                                })
+                                .await;
+                                if let Ok(Ok(img)) = decoded {
+                                    final_res = Ok(img);
+                                    break;
+                                }
+                            }
+                        }
+                        final_res
+                    }
                 };
 
                 if !cancel.load(Ordering::SeqCst) {
