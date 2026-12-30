@@ -4,6 +4,19 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.9.0] - 2026-12-30
+
+### Changed
+
+- Enhanced ORCA Enterprise desktop UI (F1-F9) across Obsidian, PitchBlack, and Light themes, and removed the bottom status bar for more vertical workspace.
+- Redesigned F7 Macro & Correlation Desk (Regime KPI strip, Correlation Matrix, Relative Performance chart, and Economic Calendar).
+- Rebuilt F8 Economic Monitor into a focused 5-tab workbench (`Macro`, `Energy`, `Commodities`, `Analytics`, `Sources`) with right-side Y-axis charts, non-negative GDP axis flooring, fixed-height indicator catalog, clean vertically stacked summary tiles, and overflow-proof responsive layouts down to 390px.
+
+### Added
+
+- Added F2 Alpha scrollable Symbol Details (`Performance`, `Seasonals`, `Technicals`, `Community`) integrated beneath the right watchlist.
+- Added F3 Market Heatmap Zipf power-law treemap sizing with a `Live Only` toggle and area-prioritized daily change hydration.
+
 ## [3.8.1] - 2026-12-29
 
 ### Fixed
