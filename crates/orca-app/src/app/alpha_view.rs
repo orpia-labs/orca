@@ -882,9 +882,20 @@ impl OrcaApp {
                                 match action {
                                     PiaScriptPanelAction::Run {
                                         script,
+                                        language,
                                         initial_capital,
                                     } => {
-                                        self.run_piascript(script, initial_capital);
+                                        self.run_piascript_with_language(
+                                            script,
+                                            language,
+                                            initial_capital,
+                                        );
+                                    }
+                                    PiaScriptPanelAction::RunWasmFile {
+                                        path,
+                                        initial_capital,
+                                    } => {
+                                        self.run_wasm_plugin(path, initial_capital);
                                     }
                                     PiaScriptPanelAction::ClearOverlays => {
                                         for id in std::mem::take(&mut self.alpha_script_series) {
@@ -893,6 +904,7 @@ impl OrcaApp {
                                         self.chart_panel.set_markers(Vec::new());
                                         self.alpha_piascript.last_result = None;
                                         self.alpha_piascript.overlay_error = None;
+                                        self.sync_alpha_chart_overlays();
                                     }
                                 }
                             }

@@ -942,7 +942,7 @@ impl Datafeed for OrcaDatafeed {
             request,
             reply,
             move |symbol, tf, limit, before| async move {
-                pia.get_candles_typed_with_fallback(&symbol, &tf, Some(limit), before)
+                pia.get_candles_page(&symbol, &tf, Some(limit), before)
                     .await
             },
         );

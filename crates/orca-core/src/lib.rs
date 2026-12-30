@@ -29,7 +29,6 @@ pub mod private_analytics;
 pub mod sentiment;
 pub mod sync;
 pub mod tls;
-pub mod treasury;
 pub mod updater;
 pub mod us_liquidity;
 pub mod ytdlp;
@@ -89,7 +88,6 @@ pub enum CoreEvent {
     CalendarLoaded(serde_json::Value),
     UsLiquidityLoaded(serde_json::Value),
     FearGreedLoaded(serde_json::Value),
-    TreasuryLoaded(crate::treasury::TreasuryQuote),
     MaritimeLoaded(Result<serde_json::Value, String>),
     FlightsLoaded(Result<serde_json::Value, String>),
     FootprintLoaded {
@@ -316,7 +314,6 @@ pub struct CoreServices {
     pia: Arc<PiaService>,
     ticks: Arc<TickHub>,
     fallback: Arc<MarketFallback>,
-    treasury: Arc<treasury::TreasuryFeed>,
     discord: Arc<discord_rpc::DiscordRpc>,
     econ: Arc<econ::EconService>,
     sync: Arc<sync::SyncService>,
@@ -354,7 +351,6 @@ impl CoreServices {
         }));
 
         let fallback = Arc::new(MarketFallback::new());
-        let treasury = Arc::new(treasury::TreasuryFeed::new());
         let discord = Arc::new(discord_rpc::DiscordRpc::new());
         let econ = Arc::new(econ::EconService::new(Arc::clone(&db), &paths));
         let sync = Arc::new(sync::SyncService::new(
@@ -373,7 +369,6 @@ impl CoreServices {
             pia,
             ticks,
             fallback,
-            treasury,
             discord,
             econ,
             sync,
@@ -465,10 +460,6 @@ impl CoreServices {
 
     pub fn fallback(&self) -> &Arc<MarketFallback> {
         &self.fallback
-    }
-
-    pub fn treasury(&self) -> &Arc<treasury::TreasuryFeed> {
-        &self.treasury
     }
 
     pub fn discord(&self) -> &Arc<discord_rpc::DiscordRpc> {
@@ -966,7 +957,6 @@ impl CoreServices {
     pub fn shutdown(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.pia.shutdown();
-        self.treasury.shutdown();
         self.discord.shutdown();
         self.econ.shutdown();
         self.stop_community_room_stream();
@@ -1113,7 +1103,6 @@ mod tests {
             CoreEvent::CalendarLoaded(serde_json::json!({"items": []})),
             CoreEvent::UsLiquidityLoaded(serde_json::json!({"net_liquidity": 6.1})),
             CoreEvent::FearGreedLoaded(serde_json::json!({"score": 55})),
-            CoreEvent::TreasuryLoaded(treasury::TreasuryQuote::default()),
         ];
         for ev in &f1_events {
             services.emit(ev.clone());

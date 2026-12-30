@@ -1400,6 +1400,10 @@ impl OrcaChartPanel {
         self.chart.add_indicator(Box::new(indicator))
     }
 
+    pub fn add_study(&mut self, indicator: Box<dyn Indicator>) -> SeriesId {
+        self.chart.add_indicator(indicator)
+    }
+
     pub fn remove_study(&mut self, id: SeriesId) -> bool {
         if let Some(pos) = self.alpha_studies.iter().position(|(sid, _)| *sid == id) {
             let (_, name) = self.alpha_studies.remove(pos);

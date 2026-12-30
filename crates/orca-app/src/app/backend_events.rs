@@ -373,9 +373,6 @@ impl OrcaApp {
                 CoreEvent::FearGreedLoaded(payload) => {
                     self.monitor.on_fear_greed_loaded(&payload);
                 }
-                CoreEvent::TreasuryLoaded(quote) => {
-                    self.monitor.on_treasury_loaded(&quote);
-                }
                 CoreEvent::MaritimeLoaded(res) => {
                     if let Err(err) = &res {
                         self.push_log("WARN", format!("AIS maritime feed: {err}"));

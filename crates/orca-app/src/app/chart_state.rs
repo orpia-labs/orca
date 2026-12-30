@@ -85,7 +85,7 @@ impl OrcaApp {
                 return;
             }
             match pia
-                .get_candles_typed_with_fallback(&symbol, &tf, Some(300), None)
+                .get_candles_page(&symbol, &tf, Some(300), None)
                 .await
             {
                 Ok(page) => {
@@ -446,7 +446,7 @@ impl OrcaApp {
                     return;
                 }
                 let result = pia
-                    .get_candles_typed_with_fallback(&req_sym, "60", Some(48), None)
+                    .get_candles_page(&req_sym, "60", Some(48), None)
                     .await;
                 if cancel.load(Ordering::SeqCst) {
                     return;
@@ -460,7 +460,7 @@ impl OrcaApp {
                 };
                 if computed.baseline_close.is_none() && !cancel.load(Ordering::SeqCst) {
                     if let Ok(daily_page) = pia
-                        .get_candles_typed_with_fallback(&req_sym, "1D", Some(5), None)
+                        .get_candles_page(&req_sym, "1D", Some(5), None)
                         .await
                     {
                         let daily_computed =
@@ -549,7 +549,7 @@ impl OrcaApp {
             }
             let _ = pia.subscribe_symbols(vec![sub_sym], None, Some(true)).await;
             match pia
-                .get_candles_typed_with_fallback(&symbol, &tf, Some(300), None)
+                .get_candles_page(&symbol, &tf, Some(300), None)
                 .await
             {
                 Ok(page) => {

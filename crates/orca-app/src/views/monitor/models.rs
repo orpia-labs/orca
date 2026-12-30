@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
-use orca_core::{chart_history::canonical, market_ipc::MarketTick, treasury::TreasuryQuote};
+use orca_core::{chart_history::canonical, market_ipc::MarketTick};
 use serde_json::Value;
 
 pub const MOVERS_MAX_AGE_MS: i64 = 5 * 60_000;
@@ -486,31 +486,52 @@ pub fn apply_tick_to_row(row: &mut WatchlistRow, tick: &MarketTick) {
     row.stale = false;
 }
 
-pub fn row_from_treasury(quote: &TreasuryQuote) -> Option<WatchlistRow> {
-    if !quote.last.is_finite() || quote.last <= 0.0 {
+pub const US10Y_PIA_ALIASES: [&str; 4] = ["US10Y", "^TNX", "TNX", "US10Y_YIELD"];
+
+pub fn is_us10y_symbol(symbol: &str) -> bool {
+    let clean = symbol.trim().to_ascii_uppercase();
+    US10Y_PIA_ALIASES.contains(&clean.as_str())
+}
+
+pub fn treasury_row_from_watchlist(row: &WatchlistRow) -> Option<WatchlistRow> {
+    if !row.last.is_finite() || row.last <= 0.0 {
+        return None;
+    }
+    let mut out = row.clone();
+    out.symbol = "US10Y".to_string();
+    if out.name.trim().is_empty() || is_us10y_symbol(&out.name) {
+        out.name = "US 10-Yr Benchmark Yield".to_string();
+    }
+    out.category = "Bonds".to_string();
+    if out.source.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        out.source = Some("PIA".to_string());
+    }
+    Some(out)
+}
+
+pub fn treasury_row_from_tick(tick: &MarketTick) -> Option<WatchlistRow> {
+    if !tick.p.is_finite() || tick.p <= 0.0 {
         return None;
     }
     Some(WatchlistRow {
-        symbol: quote.symbol.to_string(),
+        symbol: "US10Y".to_string(),
         name: "US 10-Yr Benchmark Yield".to_string(),
         category: "Bonds".to_string(),
-        last: quote.last,
-        bid: None,
-        ask: None,
-        pct_24h: quote.pct.filter(|v| v.is_finite()),
-        change_basis: quote
-            .pct
+        last: tick.p,
+        bid: tick.bid.filter(|v| v.is_finite() && *v > 0.0),
+        ask: tick.ask.filter(|v| v.is_finite() && *v > 0.0),
+        pct_24h: tick.chg24.filter(|v| v.is_finite()),
+        change_basis: tick
+            .chg24
             .filter(|v| v.is_finite())
             .map(|_| "24h".to_string()),
-        high_24h: None,
-        low_24h: None,
-        volume_24h: None,
+        high_24h: tick.hi24.filter(|v| v.is_finite() && *v > 0.0),
+        low_24h: tick.lo24.filter(|v| v.is_finite() && *v > 0.0),
+        volume_24h: tick.vol24.filter(|v| v.is_finite() && *v >= 0.0),
         spark: Vec::new(),
-        source: Some(quote.source.to_string()),
-        received_at_ms: DateTime::parse_from_rfc3339(&quote.received_at)
-            .ok()
-            .map(|dt| dt.timestamp_millis()),
-        stale: quote.stale || quote.error.is_some(),
+        source: Some("PIA".to_string()),
+        received_at_ms: (tick.t > 0).then_some(tick.t),
+        stale: false,
     })
 }
 

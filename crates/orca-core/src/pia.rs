@@ -1004,7 +1004,7 @@ impl PiaService {
             .map_err(|e| e.to_string())
     }
 
-    pub async fn get_candles_typed_with_fallback(
+    pub async fn get_candles_page(
         &self,
         symbol: &str,
         timeframe: &str,
@@ -1012,36 +1012,10 @@ impl PiaService {
         before: Option<i64>,
     ) -> Result<crate::chart_history::CandleHistoryPage, String> {
         let symbol = crate::chart_history::canonical(symbol);
-        let primary = self
+        let page = self
             .get_candles_typed(&symbol, timeframe, limit, before)
-            .await;
-        crate::chart_history::with_fallback_typed(
-            primary,
-            symbol,
-            timeframe.to_string(),
-            limit,
-            before,
-        )
-        .await
-    }
-
-    pub async fn get_candles_with_fallback(
-        &self,
-        symbol: &str,
-        timeframe: &str,
-        limit: Option<u32>,
-        before: Option<i64>,
-    ) -> Result<serde_json::Value, String> {
-        let symbol = crate::chart_history::canonical(symbol);
-        let primary = self.get_candles(&symbol, timeframe, limit, before).await;
-        crate::chart_history::with_fallback(
-            primary,
-            symbol,
-            timeframe.to_string(),
-            limit,
-            before,
-        )
-        .await
+            .await?;
+        Ok(crate::chart_history::page_from_pia(page))
     }
 
     pub async fn get_news(

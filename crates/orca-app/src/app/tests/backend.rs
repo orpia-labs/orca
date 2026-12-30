@@ -273,6 +273,15 @@ fn drain_backend_populates_monitor_orderbook_news_calendar_liquidity_and_fear_gr
                 "price": 95_100.0,
                 "change_24h_pct": 2.4,
                 "received_at_ms": 1_700_000_000_000_i64
+            },
+            {
+                "symbol": "US10Y",
+                "name": "US 10-Yr Benchmark Yield",
+                "category": "Bonds",
+                "price": 4.32,
+                "change_24h_pct": 0.55,
+                "source": "PIA",
+                "received_at_ms": 1_700_000_000_000_i64
             }
         ]
     })));
@@ -331,15 +340,10 @@ fn drain_backend_populates_monitor_orderbook_news_calendar_liquidity_and_fear_gr
             { "name": "Momentum", "val": 75.0 }
         ]
     })));
-    let mut quote = orca_core::treasury::TreasuryQuote::default();
-    quote.last = 4.32;
-    quote.pct = Some(0.55);
-    quote.received_at = "2026-12-16T12:00:00Z".to_string();
-    app.core.emit(CoreEvent::TreasuryLoaded(quote));
 
     app.drain_backend();
 
-    assert_eq!(app.monitor.watchlist_rows.len(), 1);
+    assert_eq!(app.monitor.watchlist_rows.len(), 2);
     assert_eq!(app.monitor.watchlist_rows[0].symbol, "BTCUSDT_PERP");
     assert_eq!(
         app.monitor.orderbook.as_ref().map(|b| b.symbol.as_str()),
@@ -357,10 +361,22 @@ fn drain_backend_populates_monitor_orderbook_news_calendar_liquidity_and_fear_gr
         app.monitor.fear_greed.as_ref().map(|fg| fg.label.as_str()),
         Some("Greed")
     );
-    assert_eq!(
-        app.monitor.treasury_row.as_ref().map(|r| r.symbol.as_str()),
-        Some("US10Y")
-    );
+    let treasury = app.monitor.treasury_row.as_ref().expect("US10Y from PIA");
+    assert_eq!(treasury.symbol, "US10Y");
+    assert_eq!(treasury.source.as_deref(), Some("PIA"));
+    assert!((treasury.last - 4.32).abs() < 1e-9);
+
+    app.monitor.on_tick_watchlist_only(&orca_core::market_ipc::MarketTick {
+        s: "^TNX".to_string(),
+        p: 4.41,
+        t: 1_700_000_005_000,
+        chg24: Some(1.12),
+        ..Default::default()
+    });
+    let updated_treasury = app.monitor.treasury_row.as_ref().expect("US10Y updated");
+    assert_eq!(updated_treasury.symbol, "US10Y");
+    assert_eq!(updated_treasury.source.as_deref(), Some("PIA"));
+    assert!((updated_treasury.last - 4.41).abs() < 1e-9);
 
     app.monitor.live_tv.shutdown();
     app.core.shutdown();

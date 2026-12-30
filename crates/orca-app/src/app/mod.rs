@@ -66,8 +66,8 @@ use crate::views::alpha::{
         render_import_export_modal, render_paper_trading_panel, PaperPanelAction, PaperTradingState,
     },
     piascript::{
-        bars_to_pia_candles, pia_plot_to_indicator, pia_signals_to_markers, render_piascript_panel,
-        PiaScriptPanelAction, PiaScriptPanelState,
+        bars_to_pia_candles, pia_hlines_to_price_lines, pia_result_to_study,
+        pia_signals_to_markers, render_piascript_panel, PiaScriptPanelAction, PiaScriptPanelState,
     },
     screener::{render_screener_panel, ScreenerFilter},
     sidebar_news::{render_alpha_news_sidebar, SidebarNewsAction},
@@ -128,7 +128,7 @@ use egui_charts::{
         utilities::RemoveMenu, DrawingToolbar, DrawingToolbarAction, MagnetType,
     },
 };
-use orca_core::piascript::PiaScriptEngine;
+use orca_core::piascript::{PiaScriptEngine, PiaScriptLanguage, PiaScriptResult};
 
 const MAX_LOG_LINES: usize = 500;
 const LAST_CHART_KEY: &str = "orca_last_chart";

@@ -24,7 +24,12 @@ rusqlite = { workspace = true }
 directories = { workspace = true }
 open = { workspace = true }
 pia-sdk = { workspace = true }
-tradingview-rs = { workspace = true }
+piavm-abi = { workspace = true }
+piavm-ir = { workspace = true }
+piavm-vm = { workspace = true }
+piavm-dsl = { workspace = true }
+piavm-pine = { workspace = true }
+piavm-plugin = { workspace = true }
 orca-econ = { path = "../orca-econ" }
 orca-sync-protocol = { git = "https://github.com/orpia-labs/orca-sync-protocol.git", rev = "841732cafd6df76d74bb8939460d13e0de5cc96a" }
 zeroize = { workspace = true }

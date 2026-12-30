@@ -247,7 +247,7 @@ fn macro_desk_renders_dark_and_light_without_horizontal_overflow() {
         low_24h: None,
         volume_24h: None,
         spark: Vec::new(),
-        source: Some("TradingView".into()),
+        source: Some("PIA".into()),
         received_at_ms: Some(now_ms),
         stale: false,
     };

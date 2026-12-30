@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
-use orca_core::{market_ipc::MarketTick, treasury::TreasuryQuote, RepaintHook};
+use orca_core::{market_ipc::MarketTick, RepaintHook};
 use serde_json::Value;
 
 use crate::charts::OrcaChartPanel;
@@ -30,8 +30,9 @@ use self::logos::SymbolLogoCache;
 use self::models::{
     apply_tick_to_row, build_orderbook_view, decode_calendar_items, decode_fear_greed,
     decode_news_items, decode_prices_rows, decode_social_posts, decode_us_liquidity,
-    has_news_items_array, row_from_treasury, FearGreedView, MacroCalendarItem, NewsWireItem,
-    OrderBookView, SocialPostItem, TradeTapeEntry, UsLiquidityView, WatchlistRow,
+    has_news_items_array, is_us10y_symbol, treasury_row_from_tick, treasury_row_from_watchlist,
+    FearGreedView, MacroCalendarItem, NewsWireItem, OrderBookView, SocialPostItem, TradeTapeEntry,
+    UsLiquidityView, WatchlistRow, US10Y_PIA_ALIASES,
 };
 use self::orderbook::{render_orderbook_panel, render_trade_tape_panel};
 use self::pulse::{push_tick_pulse_point, render_tick_pulse_panel, TickPulsePoint};
@@ -53,7 +54,6 @@ const CALENDAR_INTERVAL: Duration = Duration::from_secs(300);
 const US_LIQUIDITY_INTERVAL: Duration = Duration::from_secs(21_600);
 const US_LIQUIDITY_RETRY_INTERVAL: Duration = Duration::from_secs(900);
 const FEAR_GREED_INTERVAL: Duration = Duration::from_secs(300);
-const TREASURY_INTERVAL: Duration = Duration::from_secs(30);
 pub const DAILY_CHANGE_BASIS: &str = "Cached hourly baseline (approx.)";
 const DAILY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const DAILY_CACHE_RETRY_TTL: Duration = Duration::from_secs(5 * 60);
@@ -167,7 +167,6 @@ pub struct MonitorPollDue {
     pub calendar: bool,
     pub us_liquidity: bool,
     pub fear_greed: bool,
-    pub treasury: bool,
 }
 
 impl MonitorPollDue {
@@ -179,7 +178,6 @@ impl MonitorPollDue {
             || self.calendar
             || self.us_liquidity
             || self.fear_greed
-            || self.treasury
     }
 }
 
@@ -192,7 +190,6 @@ pub struct MonitorPollTimers {
     last_calendar: Option<Instant>,
     last_us_liquidity: Option<Instant>,
     last_fear_greed: Option<Instant>,
-    last_treasury: Option<Instant>,
     pub news_had_error: bool,
     pub social_had_error: bool,
     pub us_liquidity_had_error: bool,
@@ -250,7 +247,6 @@ impl MonitorPollTimers {
                 && is_elapsed(self.last_us_liquidity, now, liquidity_interval),
             fear_greed: is_macro_active
                 && is_elapsed(self.last_fear_greed, now, FEAR_GREED_INTERVAL),
-            treasury: is_macro_active && is_elapsed(self.last_treasury, now, TREASURY_INTERVAL),
         }
     }
 
@@ -276,9 +272,6 @@ impl MonitorPollTimers {
         if due.fear_greed {
             self.last_fear_greed = Some(now);
         }
-        if due.treasury {
-            self.last_treasury = Some(now);
-        }
     }
 
     pub fn mark_orderbook_stale(&mut self) {
@@ -301,7 +294,6 @@ impl MonitorPollTimers {
         self.last_calendar = None;
         self.last_us_liquidity = None;
         self.last_fear_greed = None;
-        self.last_treasury = None;
     }
 
     pub fn set_news_error(&mut self, had_error: bool) {
@@ -455,6 +447,7 @@ impl MonitorState {
         }
         self.watchlist_rows = rows;
         self.rebuild_watchlist_index();
+        self.sync_treasury_row_from_watchlist();
     }
 
     pub fn on_daily_change_loaded(
@@ -509,6 +502,9 @@ impl MonitorState {
             if row.symbol.eq_ignore_ascii_case(&sym) {
                 apply_daily_cache_to_row(row, &self.daily_cache);
             }
+        }
+        if is_us10y_symbol(&sym) {
+            self.sync_treasury_row_from_watchlist();
         }
     }
 
@@ -670,9 +666,18 @@ impl MonitorState {
         }
     }
 
-    pub fn on_treasury_loaded(&mut self, quote: &TreasuryQuote) {
-        if let Some(row) = row_from_treasury(quote) {
-            self.treasury_row = Some(row);
+    fn sync_treasury_row_from_watchlist(&mut self) {
+        for alias in US10Y_PIA_ALIASES {
+            if let Some(row) = self
+                .watchlist_rows
+                .iter()
+                .find(|r| r.symbol.eq_ignore_ascii_case(alias))
+            {
+                if let Some(mapped) = treasury_row_from_watchlist(row) {
+                    self.treasury_row = Some(mapped);
+                    return;
+                }
+            }
         }
     }
 
@@ -706,6 +711,18 @@ impl MonitorState {
                         }
                     }
                 }
+            }
+        }
+        if is_us10y_symbol(&key) {
+            if idx.is_some() {
+                self.sync_treasury_row_from_watchlist();
+            } else if let Some(row) = self.treasury_row.as_mut() {
+                apply_tick_to_row(row, tick);
+                if row.source.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                    row.source = Some("PIA".to_string());
+                }
+            } else if let Some(row) = treasury_row_from_tick(tick) {
+                self.treasury_row = Some(row);
             }
         }
     }
@@ -1634,7 +1651,6 @@ mod tests {
         assert!(!hidden.calendar);
         assert!(!hidden.us_liquidity);
         assert!(!hidden.fear_greed);
-        assert!(!hidden.treasury);
 
         let news_view = timers.due_feeds(t0, ViewId::News, false);
         assert!(news_view.news);
@@ -1649,7 +1665,6 @@ mod tests {
         assert!(macro_view.calendar);
         assert!(macro_view.us_liquidity);
         assert!(macro_view.fear_greed);
-        assert!(macro_view.treasury);
 
         let alpha_view = timers.due_feeds(t0, ViewId::Alpha, false);
         assert!(alpha_view.orderbook);
@@ -1662,7 +1677,6 @@ mod tests {
         assert!(active.calendar);
         assert!(active.us_liquidity);
         assert!(active.fear_greed);
-        assert!(active.treasury);
 
         timers.mark_dispatched(&active, t0);
         let immediate_next = timers.due_feeds(t0 + Duration::from_secs(1), ViewId::Monitor, true);

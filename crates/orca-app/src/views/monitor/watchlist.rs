@@ -1039,7 +1039,12 @@ pub fn render_watchlist_panel(
                                         ));
                                     }
                                 }
-                                if is_bonds {
+                                if is_bonds
+                                    && !group
+                                        .rows
+                                        .iter()
+                                        .any(|r| super::models::is_us10y_symbol(&r.symbol))
+                                {
                                     if let Some(treasury) = treasury_row {
                                         render_treasury_row(ui, theme, treasury);
                                     }

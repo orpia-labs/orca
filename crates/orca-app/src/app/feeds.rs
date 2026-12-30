@@ -176,22 +176,6 @@ impl OrcaApp {
                 }
             });
         }
-
-        if due.treasury {
-            let treasury = Arc::clone(self.core.treasury());
-            let events = self.core.event_sink();
-            let cancel = self.core.cancel_flag();
-            self.core.spawn(async move {
-                if cancel.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Ok(quote) = treasury.get().await {
-                    if !cancel.load(Ordering::SeqCst) {
-                        events.emit(CoreEvent::TreasuryLoaded(quote));
-                    }
-                }
-            });
-        }
     }
 
     pub(super) fn spawn_maritime_fetch(&mut self) {

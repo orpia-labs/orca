@@ -51,6 +51,11 @@ impl OrcaApp {
                 lines.extend(build_session_vp_price_lines(&profile, &theme));
             }
         }
+        if let Some(res) = &self.alpha_piascript.last_result {
+            if res.success && res.overlay {
+                lines.extend(pia_hlines_to_price_lines(res));
+            }
+        }
         self.chart_panel.set_price_lines(lines);
     }
 
@@ -174,37 +179,59 @@ impl OrcaApp {
     }
 
     pub(super) fn run_piascript(&mut self, script: String, initial_capital: f64) {
+        self.run_piascript_with_language(script, PiaScriptLanguage::Auto, initial_capital);
+    }
+
+    pub(super) fn run_piascript_with_language(
+        &mut self,
+        script: String,
+        language: PiaScriptLanguage,
+        initial_capital: f64,
+    ) {
         self.alpha_piascript.running = false;
         let candles = bars_to_pia_candles(self.chart_panel.bars());
-        let result = PiaScriptEngine::new(&candles).execute(&script, Some(initial_capital));
+        let result = PiaScriptEngine::new(&candles).execute_with_language(
+            &script,
+            language,
+            Some(initial_capital),
+        );
+        self.alpha_piascript.script = script;
+        self.apply_piascript_result(result);
+    }
+
+    pub(super) fn run_wasm_plugin(&mut self, path: String, initial_capital: f64) {
+        self.alpha_piascript.running = false;
+        let candles = bars_to_pia_candles(self.chart_panel.bars());
+        let result = PiaScriptEngine::new(&candles).execute_wasm_file(
+            std::path::Path::new(path.trim()),
+            Some(initial_capital),
+        );
+        self.alpha_piascript.wasm_path = path;
+        self.apply_piascript_result(result);
+    }
+
+    fn apply_piascript_result(&mut self, result: PiaScriptResult) {
         for id in std::mem::take(&mut self.alpha_script_series) {
             self.chart_panel.remove_study(id);
         }
         self.chart_panel.set_markers(Vec::<Marker>::new());
         self.alpha_piascript.overlay_error = result.error.clone();
         if result.success {
-            let times = self
-                .chart_panel
-                .bars()
-                .iter()
-                .map(|bar| bar.time)
-                .collect::<Vec<_>>();
-            self.alpha_script_series = result
-                .plots
-                .iter()
-                .map(|plot| {
-                    self.chart_panel.add_custom_indicator(pia_plot_to_indicator(
-                        plot,
-                        &times,
-                        self.theme.accent(),
-                    ))
-                })
-                .collect();
+            if !result.plots.is_empty() {
+                let times = self
+                    .chart_panel
+                    .bars()
+                    .iter()
+                    .map(|bar| bar.time)
+                    .collect::<Vec<_>>();
+                let study = pia_result_to_study(&result, &times, self.theme.accent());
+                self.alpha_script_series = vec![self.chart_panel.add_study(Box::new(study))];
+            }
             self.chart_panel
                 .set_markers(pia_signals_to_markers(&result.signals, &self.theme));
         }
         self.alpha_piascript.last_result = Some(result);
-        self.alpha_piascript.script = script;
+        self.sync_alpha_chart_overlays();
     }
 
     pub(super) fn handle_dom_panel_action(&mut self, ctx: &egui::Context, action: DomPanelAction) {

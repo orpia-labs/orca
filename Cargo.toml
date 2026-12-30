@@ -21,10 +21,16 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 directories = "5"
 open = "5"
 pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "0c1fc750b2b12e13014366239e147a8adaed8fce" }
-tradingview-rs = { git = "https://github.com/vnquants/tradingview-rs.git", rev = "5794fe4a6f0cfc94383d588f59a389b2ab193389", default-features = false, features = ["rustls-tls"] }
 egui = "0.37"
 eframe = "0.37"
-egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main", features = ["color-emoji"] }
+egui-charts = { git = "https://github.com/userFRM/egui-charts", rev = "5ae0b6071e41fe3ff8e507e9dbfbaa498aa36593", features = ["color-emoji"] }
+piavm-abi = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-ir = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-vm = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-dsl = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-pine = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-plugin = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
+piavm-egui-charts = { git = "https://github.com/orpia-labs/piavm.git", rev = "118d561514a3dfceb4b10522d2ab4d2c4194f298" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }

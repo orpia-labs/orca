@@ -11,6 +11,8 @@ orca-sync-protocol = { git = "https://github.com/orpia-labs/orca-sync-protocol.g
 egui = { workspace = true }
 eframe = { workspace = true }
 egui-charts = { workspace = true }
+piavm-abi = { workspace = true }
+piavm-egui-charts = { workspace = true }
 chrono = { workspace = true }
 open = { workspace = true }
 serde = { workspace = true }
