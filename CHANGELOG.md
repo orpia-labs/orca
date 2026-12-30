@@ -4,6 +4,17 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.10.0] - 2026-12-30
+
+### Added
+
+- Integrated PiaVM v0.3.0 runtime supporting PiaScript, Pine Script v5/v6 subset (with sub-pane and `hline` levels), and sandboxed Wasmtime ABI v1 `.wasm` guest plugins in F2 Alpha `PIAVM STUDIO`.
+- Pinned `egui-charts` (`rev = 5ae0b607`) unified with `piavm-egui-charts` and added `PiaResultStudy` multi-plot overlay/sub-pane integration.
+
+### Removed
+
+- Removed `tradingview-rs` dependency and `treasury.rs`, routing all market data exclusively through PIA Engine.
+
 ## [3.9.0] - 2026-12-30
 
 ### Changed
