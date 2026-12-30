@@ -12,19 +12,32 @@ impl OrcaApp {
                     Frame::NONE
                         .fill(crit_bg)
                         .stroke(Stroke::new(1.0, tokens.down))
-                        .inner_margin(Margin::symmetric(10, 4)),
+                        .inner_margin(Margin::symmetric(12, 6)),
                 )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("ERROR:")
-                                .size(11.0)
+                            RichText::new("Error:")
+                                .size(11.5)
                                 .strong()
                                 .color(tokens.down),
                         );
-                        ui.label(RichText::new(&err).size(11.0).color(tokens.text));
+                        ui.label(RichText::new(&err).size(11.5).color(tokens.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("DISMISS").clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Dismiss")
+                                            .size(11.0)
+                                            .color(tokens.text),
+                                    )
+                                    .fill(tokens.panel)
+                                    .stroke(Stroke::new(1.0, tokens.line))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 dismiss = true;
                             }
                         });
@@ -196,38 +209,49 @@ impl OrcaApp {
                 for toast in &items {
                     Frame::NONE
                         .fill(self.theme.panel())
-                        .stroke(Stroke::new(1.0, self.theme.warn()))
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::symmetric(10, 7))
+                        .stroke(Stroke::new(1.0, self.theme.line()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
-                            ui.set_max_width(310.0);
+                            ui.set_max_width(320.0);
                             ui.horizontal(|ui| {
                                 if ui
                                     .add(
                                         egui::Button::new(
                                             RichText::new(&toast.title)
-                                                .size(10.5)
+                                                .size(11.5)
                                                 .strong()
-                                                .monospace()
                                                 .color(self.theme.warn()),
                                         )
                                         .frame_when_inactive(false),
                                     )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
                                     focus_sym = Some(toast.symbol.clone());
                                     dismiss_id = Some(toast.id.clone());
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("×").clicked() {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("×")
+                                                    .size(13.0)
+                                                    .color(self.theme.muted()),
+                                            )
+                                            .frame_when_inactive(false)
+                                            .corner_radius(CornerRadius::same(6)),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
                                         dismiss_id = Some(toast.id.clone());
                                     }
                                 });
                             });
                             ui.label(
                                 RichText::new(&toast.detail)
-                                    .size(10.0)
-                                    .monospace()
+                                    .size(11.0)
                                     .color(self.theme.text_2()),
                             );
                         });
@@ -261,29 +285,28 @@ impl OrcaApp {
             let total_bytes = upd.total_bytes;
 
             egui::Area::new(egui::Id::unique("orca_update_banner"))
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -34.0))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     Frame::NONE
-                        .fill(self.theme.bar())
-                        .stroke(Stroke::new(1.0, self.theme.accent()))
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::same(10))
+                        .fill(self.theme.panel())
+                        .stroke(Stroke::new(1.0, self.theme.line()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_max_width(340.0);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("ORCA UPDATE v{version_lbl}"))
-                                        .size(11.0)
+                                        .size(11.5)
                                         .strong()
-                                        .monospace()
-                                        .color(self.theme.accent()),
+                                        .color(self.theme.s1()),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
                                         .add(crate::views::alpha::workspace::terminal_button(
                                             &self.theme,
-                                            "DISMISS",
+                                            "Dismiss",
                                             false,
                                         ))
                                         .clicked()
@@ -296,19 +319,19 @@ impl OrcaApp {
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(notes_preview)
-                                        .size(10.0)
+                                        .size(11.0)
                                         .color(self.theme.text_2()),
                                 );
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             match status {
                                 UpdaterStatus::Available => {
                                     if ui
-                                        .add(crate::views::alpha::workspace::terminal_button(
+                                        .add(crate::theme::primary_cta_button(
                                             &self.theme,
                                             "DOWNLOAD & VERIFY",
-                                            true,
                                         ))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         trig_download = true;
@@ -326,11 +349,11 @@ impl OrcaApp {
                                 }
                                 UpdaterStatus::ReadyToInstall => {
                                     if ui
-                                        .add(crate::views::alpha::workspace::terminal_button(
+                                        .add(crate::theme::primary_cta_button(
                                             &self.theme,
                                             "INSTALL & RESTART",
-                                            true,
                                         ))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         trig_open = true;
@@ -642,6 +665,11 @@ impl OrcaApp {
                     self.cmd_hint.as_deref(),
                     self.auth.as_ref(),
                     self.auth_avatar_tex.as_ref(),
+                    TopBarFeedStatus {
+                        connected: self.ws_connected,
+                        msg_count: self.tick_msg_count,
+                        symbol_count: self.ticks.len(),
+                    },
                     &mut self.focus_cmd_requested,
                 );
             });
@@ -658,6 +686,18 @@ impl OrcaApp {
                         self.offline_preview = false;
                         self.show_auth_modal = false;
                     }
+                }
+                TopBarAction::ToggleTheme => {
+                    self.theme.toggle_light_dark();
+                    self.apply_theme_and_persist(ctx, crate::theme::THEME_STORAGE_KEY);
+                }
+                TopBarAction::ToggleSurface => {
+                    let next = match self.theme.dark_surface() {
+                        DarkSurface::Obsidian => DarkSurface::PitchBlack,
+                        DarkSurface::PitchBlack => DarkSurface::Obsidian,
+                    };
+                    self.theme.set_dark_surface(next);
+                    self.apply_theme_and_persist(ctx, crate::theme::DARK_SURFACE_STORAGE_KEY);
                 }
             }
         }
@@ -684,37 +724,6 @@ impl OrcaApp {
         }
 
         self.render_alert_banner(ui);
-
-        let mut status_action = None;
-        Panel::bottom("orca_status_line_panel")
-            .show_separator_line(true)
-            .frame(Frame::NONE.fill(self.theme.bar_2()))
-            .show(ui, |ui| {
-                status_action = render_status_line(
-                    ui,
-                    &self.theme,
-                    self.ws_connected,
-                    self.tick_msg_count,
-                    self.ticks.len(),
-                    env!("CARGO_PKG_VERSION"),
-                );
-            });
-        if let Some(action) = status_action {
-            match action {
-                StatusAction::ToggleTheme => {
-                    self.theme.toggle_light_dark();
-                    self.apply_theme_and_persist(ctx, crate::theme::THEME_STORAGE_KEY);
-                }
-                StatusAction::ToggleSurface => {
-                    let next = match self.theme.dark_surface() {
-                        DarkSurface::Obsidian => DarkSurface::PitchBlack,
-                        DarkSurface::PitchBlack => DarkSurface::Obsidian,
-                    };
-                    self.theme.set_dark_surface(next);
-                    self.apply_theme_and_persist(ctx, crate::theme::DARK_SURFACE_STORAGE_KEY);
-                }
-            }
-        }
 
         if self.show_inspector && (self.auth.is_some() || self.offline_preview) {
             let mut inspector_actions = Vec::new();

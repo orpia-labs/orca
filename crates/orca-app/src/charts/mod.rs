@@ -330,8 +330,8 @@ impl OrcaChartPanel {
     fn apply_workspace_style(&mut self) {
         let mut theme = to_egui_charts_theme(&self.theme);
         if self.alpha_workspace {
-            theme.chart.bg = self.theme.bg();
-            theme.chart.bg_axis = self.theme.bg();
+            theme.chart.bg = self.theme.canvas();
+            theme.chart.bg_axis = self.theme.canvas();
             theme.chart.grid_line = self.theme.line_2().gamma_multiply(0.65);
             theme.chart.grid_line_major = theme.chart.grid_line;
         }
@@ -342,7 +342,7 @@ impl OrcaChartPanel {
         self.chart.set_chart_options(options);
         let cfg = self.chart.config_mut();
         if self.alpha_workspace {
-            cfg.background_color = self.theme.bg();
+            cfg.background_color = self.theme.canvas();
             cfg.grid_color = self.theme.line_2().gamma_multiply(0.65);
             cfg.right_axis_width = 60.0;
             cfg.volume_height_fraction = self.saved_alpha_volume_height.unwrap_or(0.24);
@@ -362,7 +362,7 @@ impl OrcaChartPanel {
             cfg.show_currency = true;
             cfg.show_countdown = !self.using_sample_data;
         } else {
-            cfg.background_color = self.theme.bg();
+            cfg.background_color = self.theme.canvas();
             cfg.grid_color = self.theme.line_2();
             let defaults = ChartConfig::default();
             cfg.right_axis_width = defaults.right_axis_width;
@@ -1201,7 +1201,7 @@ impl OrcaChartPanel {
             let veil_h = 84.0_f32.min((rect.height() - 16.0).max(40.0));
             let veil_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(veil_w, veil_h));
             ui.painter()
-                .rect_filled(veil_rect, egui::CornerRadius::same(6), self.theme.bg());
+                .rect_filled(veil_rect, egui::CornerRadius::same(6), self.theme.canvas());
             let mut overlay = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("orca_chart_loading", &self.symbol, &self.timeframe))

@@ -141,17 +141,17 @@ fn apply_tick_updates_last_bar_high_low_close() {
 fn theme_sync_updates_chart_config_without_mutating_global_style() {
     let mut theme = OrcaTheme::new(ThemePreference::Dark, DarkSurface::Obsidian);
     let mut panel = OrcaChartPanel::new("XAUUSD", "60", &theme);
-    assert_eq!(panel.chart().config().background_color, theme.bg());
+    assert_eq!(panel.chart().config().background_color, theme.canvas());
     assert_eq!(panel.chart().config().bullish_color, theme.up());
     assert_eq!(panel.chart().config().bearish_color, theme.down());
 
     theme.set_dark_surface(DarkSurface::PitchBlack);
     panel.set_theme(&theme);
-    assert_eq!(panel.chart().config().background_color, theme.bg());
+    assert_eq!(panel.chart().config().background_color, theme.canvas());
 
     theme.set_preference(ThemePreference::Light);
     panel.set_theme(&theme);
-    assert_eq!(panel.chart().config().background_color, theme.bg());
+    assert_eq!(panel.chart().config().background_color, theme.canvas());
     assert_eq!(panel.chart().config().bullish_color, theme.up());
     assert_eq!(panel.chart().config().bearish_color, theme.down());
 }
@@ -268,7 +268,7 @@ fn monitor_quick_chart_attaches_ema20_and_ema50_indicators() {
 
     theme.set_preference(ThemePreference::Light);
     panel.set_theme(&theme);
-    assert_eq!(panel.chart().config().background_color, theme.bg());
+    assert_eq!(panel.chart().config().background_color, theme.canvas());
     assert!(panel
         .chart()
         .indicators()

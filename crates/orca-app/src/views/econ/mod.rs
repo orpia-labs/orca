@@ -10,11 +10,12 @@ pub mod series_chart;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate};
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
+use egui::{vec2, Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, RichText, Stroke};
 use orca_core::econ::feeds::{Feed, RegionalLight};
 use orca_core::econ::{EconFreshness, DEFAULT_ECON_DATASET_ID};
 use orca_econ::analytics::{
@@ -27,8 +28,6 @@ use orca_econ::models::{
 #[cfg(test)]
 use orca_econ::models::{DataQualityFlag, Frequency, SeasonalAdjustment, Unit};
 use orca_econ::providers::world_bank_default_indicators;
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
 use crate::theme::OrcaTheme;
 
@@ -55,14 +54,33 @@ impl SeriesTransform {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Raw => "RAW",
+            Self::Raw => "Raw",
             Self::YoYPct => "YoY %",
-            Self::Rebase100 => "REBASE 100",
+            Self::Rebase100 => "Rebase 100",
             Self::Sma3 => "SMA(3)",
-            Self::ZScore => "Z-SCORE",
-            Self::LinearTrend => "TREND",
+            Self::ZScore => "Z-Score",
+            Self::LinearTrend => "Trend",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EconTab {
+    #[default]
+    Macro,
+    Energy,
+    Commodities,
+    Analytics,
+    Sources,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EconAnalyticsTab {
+    #[default]
+    Anomalies,
+    Simulator,
+    Regional,
+    Corporate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +106,11 @@ pub enum EconDeskAction {
 
 #[derive(Debug)]
 pub struct EconDeskState {
-    scroll_to_chart: bool,
+    pub active_tab: EconTab,
+    pub analytics_tab: EconAnalyticsTab,
+    pub indicator_query: String,
+    pub food_query: String,
+    pub corporate_query: String,
     monitor: monitor::Monitor,
     pub selected_dataset: String,
     pub selected_indicator: String,
@@ -148,7 +170,11 @@ pub struct EconDeskState {
 impl Default for EconDeskState {
     fn default() -> Self {
         Self {
-            scroll_to_chart: false,
+            active_tab: EconTab::default(),
+            analytics_tab: EconAnalyticsTab::default(),
+            indicator_query: String::new(),
+            food_query: String::new(),
+            corporate_query: String::new(),
             monitor: monitor::Monitor::default(),
             selected_dataset: DEFAULT_ECON_DATASET_ID.to_string(),
             selected_indicator: "NY.GDP.MKTP.CD".to_string(),
@@ -157,7 +183,7 @@ impl Default for EconDeskState {
             offline_mode: false,
             pinned: false,
             freshness: EconFreshness::Empty,
-            status_note: "Loading cached macro data…".into(),
+            status_note: "Loading cached macro data...".into(),
             backend_url: String::new(),
             initialized: false,
             observations: Arc::new(Vec::new()),
@@ -301,6 +327,121 @@ impl EconDeskState {
     }
 }
 
+fn render_header_controls(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    state: &mut EconDeskState,
+    actions: &mut Vec<EconDeskAction>,
+) {
+    let off_label = if state.preview {
+        "Preview"
+    } else if state.offline_mode {
+        "Offline"
+    } else {
+        "Online"
+    };
+    let (off_fg, off_bg) = if state.offline_mode || state.preview {
+        (theme.warn(), theme.warn_bg())
+    } else {
+        (theme.up(), theme.up_bg())
+    };
+    if ui
+        .add_enabled(
+            !state.preview,
+            egui::Button::new(RichText::new(off_label).size(10.5).strong().color(off_fg))
+                .fill(off_bg)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(0.0, 26.0)),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
+        state.offline_mode = !state.offline_mode;
+        state.initialized = false;
+        actions.push(EconDeskAction::SetOffline(state.offline_mode));
+    }
+
+    let pin_label = if state.pinned { "Pinned" } else { "Pin" };
+    if panel::soft_pill_button(ui, theme, pin_label, state.pinned, None) {
+        state.pinned = !state.pinned;
+        actions.push(EconDeskAction::TogglePin {
+            dataset_id: state.selected_dataset.clone(),
+            pinned: state.pinned,
+        });
+    }
+
+    let sync_enabled = !state.offline_mode
+        && !state.preview
+        && !state.feed_status.values().any(|s| s.pending);
+    if ui
+        .add_enabled(
+            sync_enabled,
+            egui::Button::new(
+                RichText::new("Sync")
+                    .size(11.0)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(theme.brand_blue())
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(vec2(0.0, 26.0)),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
+        state.schedule_feeds(actions);
+        actions.push(EconDeskAction::SyncRemote {
+            dataset_id: state.selected_dataset.clone(),
+            countries: state.selected_countries.clone(),
+            indicator: state.selected_indicator.clone(),
+            force_full: false,
+        });
+    }
+}
+
+fn render_analytics_tab(ui: &mut egui::Ui, theme: &OrcaTheme, state: &mut EconDeskState) {
+    let outer_w = ui.available_width().max(80.0);
+    let frame_w = (outer_w - 2.0).max(80.0);
+    let inner_w = (outer_w - 22.0).max(60.0);
+    Frame::NONE
+        .fill(theme.panel())
+        .stroke(Stroke::new(1.0, theme.line()))
+        .corner_radius(CornerRadius::same(10))
+        .show(ui, |ui| {
+            ui.set_width(frame_w);
+            ui.set_max_width(frame_w);
+            Frame::NONE
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        for (tab, label) in [
+                            (EconAnalyticsTab::Anomalies, "Anomalies & Vintage"),
+                            (EconAnalyticsTab::Simulator, "Shock Simulator"),
+                            (EconAnalyticsTab::Regional, "Regional Activity"),
+                            (EconAnalyticsTab::Corporate, "Corporate Registry"),
+                        ] {
+                            if panel::pill_button(ui, theme, label, state.analytics_tab == tab) {
+                                state.analytics_tab = tab;
+                            }
+                        }
+                    });
+                });
+        });
+
+    ui.add_space(10.0);
+    match state.analytics_tab {
+        EconAnalyticsTab::Anomalies => anomalies_timemachine::render(ui, theme, state),
+        EconAnalyticsTab::Simulator => contagion::render(ui, theme, state),
+        EconAnalyticsTab::Regional => geospatial::render(ui, theme, state),
+        EconAnalyticsTab::Corporate => corporate_food::render_corporate(ui, theme, state),
+    }
+}
+
 pub fn render_econ_intelligence_view(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
@@ -329,168 +470,136 @@ pub fn render_econ_intelligence_view(
     }
     state.ensure_derived_fresh();
 
-    // Keep sync actions accessible while the dashboard scrolls.
+    let header_outer_w = ui.available_width().max(80.0);
+    let pad_x: i8 = if header_outer_w < 520.0 { 10 } else { 14 };
+    let header_frame_w = (header_outer_w - 2.0).max(80.0);
+    let header_inner_w = (header_outer_w - (pad_x as f32 * 2.0) - 2.0).max(60.0);
+
+    let (badge, badge_col, badge_bg) = match &state.freshness {
+        EconFreshness::Empty => ("Empty cache", theme.muted(), theme.bar()),
+        EconFreshness::LocalCache { version, .. } => {
+            let lbl = if *version == 0 {
+                "Local cache"
+            } else {
+                "Cached"
+            };
+            (lbl, theme.text_2(), theme.bar())
+        }
+        EconFreshness::Syncing { .. } => ("Syncing...", theme.warn(), theme.warn_bg()),
+        EconFreshness::Synced { delta_applied, .. } => {
+            if *delta_applied {
+                ("Delta synced", theme.up(), theme.up_bg())
+            } else {
+                ("Synced", theme.up(), theme.up_bg())
+            }
+        }
+        EconFreshness::Offline { .. } => ("Offline fallback", theme.warn(), theme.warn_bg()),
+    };
+
+    // Sticky top header card + underline workspace tabs
     Frame::NONE
-        .fill(theme.bar())
+        .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(10, 6))
+        .corner_radius(CornerRadius::same(10))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                ui.label(
-                    RichText::new("ECON  /  ECONOMIC MONITOR")
-                        .size(11.5)
-                        .monospace()
-                        .strong()
-                        .color(theme.text()),
-                );
-                ui.separator();
-                if ui
-                    .add_enabled(
-                        !state.offline_mode
-                            && !state.preview
-                            && !state.feed_status.values().any(|s| s.pending),
-                        egui::Button::new(
-                            RichText::new("SYNC")
-                                .size(9.5)
-                                .strong()
-                                .monospace()
-                                .color(theme.on_accent()),
-                        )
-                        .fill(theme.accent())
-                        .corner_radius(CornerRadius::same(2)),
-                    )
-                    .clicked()
-                {
-                    state.schedule_feeds(&mut actions);
-                    actions.push(EconDeskAction::SyncRemote {
-                        dataset_id: state.selected_dataset.clone(),
-                        countries: state.selected_countries.clone(),
-                        indicator: state.selected_indicator.clone(),
-                        force_full: false,
-                    });
-                }
+            ui.set_width(header_frame_w);
+            ui.set_max_width(header_frame_w);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-                let pin_label = if state.pinned { "PINNED" } else { "PIN" };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(pin_label).size(9.0).monospace().color(
-                            if state.pinned {
-                                theme.accent()
-                            } else {
-                                theme.muted()
-                            },
-                        ))
-                        .fill(theme.bar_2())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2)),
-                    )
-                    .clicked()
-                {
-                    state.pinned = !state.pinned;
-                    actions.push(EconDeskAction::TogglePin {
-                        dataset_id: state.selected_dataset.clone(),
-                        pinned: state.pinned,
-                    });
-                }
+            let top_row = Frame::NONE
+                .inner_margin(Margin::symmetric(pad_x, 9))
+                .show(ui, |ui| {
+                    ui.set_width(header_inner_w);
+                    ui.set_max_width(header_inner_w);
+                    if header_inner_w >= 620.0 {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                RichText::new("Economic Monitor")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(theme.text()),
+                            );
+                            panel::status_pill(ui, badge, badge_col, badge_bg, true);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&state.status_note)
+                                        .size(10.5)
+                                        .color(theme.muted()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(format!("{}\n{}", state.status_note, state.backend_url));
 
-                let off_label = if state.preview {
-                    "OFFLINE PREVIEW"
-                } else if state.offline_mode {
-                    "OFFLINE ON"
-                } else {
-                    "ONLINE"
-                };
-                if ui
-                    .add_enabled(
-                        !state.preview,
-                        egui::Button::new(RichText::new(off_label).size(9.0).monospace().color(
-                            if state.offline_mode {
-                                theme.warn()
-                            } else {
-                                theme.up()
-                            },
-                        ))
-                        .fill(theme.bar_2())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2)),
-                    )
-                    .clicked()
-                {
-                    state.offline_mode = !state.offline_mode;
-                    state.initialized = false;
-                    actions.push(EconDeskAction::SetOffline(state.offline_mode));
-                }
-
-                let (badge, badge_col) = match &state.freshness {
-                    EconFreshness::Empty => ("WB: EMPTY CACHE", theme.muted()),
-                    EconFreshness::LocalCache { version, seq } => (
-                        match version {
-                            0 => "LOCAL CACHE",
-                            _ => {
-                                let _ = seq;
-                                "CACHED"
-                            }
-                        },
-                        theme.text_2(),
-                    ),
-                    EconFreshness::Syncing { .. } => ("SYNCING...", theme.warn()),
-                    EconFreshness::Synced { delta_applied, .. } => {
-                        if *delta_applied {
-                            ("DELTA SYNCED", theme.up())
-                        } else {
-                            ("SYNCED", theme.up())
-                        }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                render_header_controls(ui, theme, state, &mut actions);
+                            });
+                        });
+                    } else {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                ui.label(
+                                    RichText::new("Economic Monitor")
+                                        .size(14.0)
+                                        .strong()
+                                        .color(theme.text()),
+                                );
+                                panel::status_pill(ui, badge, badge_col, badge_bg, true);
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                render_header_controls(ui, theme, state, &mut actions);
+                            });
+                        });
                     }
-                    EconFreshness::Offline { .. } => ("OFFLINE FALLBACK", theme.warn()),
-                };
-                ui.label(
-                    RichText::new(badge)
-                        .size(9.0)
-                        .strong()
-                        .monospace()
-                        .color(badge_col),
-                );
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&state.status_note)
-                            .size(10.0)
-                            .color(theme.text_2()),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(format!("{}\n{}", state.status_note, state.backend_url));
-            });
+                })
+                .response
+                .rect;
+
+            ui.painter().line_segment(
+                [top_row.left_bottom(), top_row.right_bottom()],
+                Stroke::new(1.0, theme.line_2()),
+            );
+
+            Frame::NONE
+                .inner_margin(Margin::symmetric(pad_x, 0))
+                .show(ui, |ui| {
+                    ui.set_width(header_inner_w);
+                    ui.set_max_width(header_inner_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                        for (tab, label) in [
+                            (EconTab::Macro, "Macro"),
+                            (EconTab::Energy, "Energy"),
+                            (EconTab::Commodities, "Commodities"),
+                            (EconTab::Analytics, "Analytics"),
+                            (EconTab::Sources, "Sources"),
+                        ] {
+                            if panel::tab_button(ui, theme, label, state.active_tab == tab) {
+                                state.active_tab = tab;
+                            }
+                        }
+                    });
+                });
         });
 
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical()
         .id_salt("econ_dashboard")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
-            let n = if ui.available_width() >= 920. { 2 } else { 1 };
-            ui.columns(n, |cols| {
-                monitor::ledger(&mut cols[0], theme, state);
-                monitor::inspector(&mut cols[n - 1], theme, state);
-                let chart = &mut cols[0];
-                if std::mem::take(&mut state.scroll_to_chart) {
-                    chart.scroll_to_cursor(Some(egui::Align::TOP));
-                }
-                series_chart::render(chart, theme, state, &mut actions);
-                let feeds = &mut cols[n - 1];
-                commodities::render(feeds, theme, state);
-                corporate_food::render(feeds, theme, state);
-                geospatial::render(feeds, theme, state);
-                anomalies_timemachine::render(&mut cols[0], theme, state);
-                contagion::render(&mut cols[0], theme, state);
-                monitor::coverage(&mut cols[n - 1], theme, state);
-                series_chart::sources(&mut cols[n - 1], theme, state);
-                commodities::history(&mut cols[0], theme, state);
-            });
+            ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
+            match state.active_tab {
+                EconTab::Macro => series_chart::render(ui, theme, state, &mut actions),
+                EconTab::Energy => monitor::render_energy_tab(ui, theme, state, &mut actions),
+                EconTab::Commodities => commodities::render(ui, theme, state, &mut actions),
+                EconTab::Analytics => render_analytics_tab(ui, theme, state),
+                EconTab::Sources => series_chart::render_sources(ui, theme, state, &mut actions),
+            }
         });
 
     actions

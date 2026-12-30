@@ -410,7 +410,7 @@ pub fn render_alerts_panel(
             Frame::NONE
                 .fill(theme.bar_2())
                 .stroke(Stroke::new(1.0, theme.line_2()))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(5, 1))
                 .show(ui, |ui| {
                     ui.label(
@@ -468,7 +468,7 @@ pub fn render_alerts_panel(
                         1.0,
                         if active { accent_col } else { theme.line_2() },
                     ))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .min_size(egui::vec2(seg_w, 22.0));
                     if ui.add(btn).clicked() {
                         state.direction = Some(dir);
@@ -515,7 +515,7 @@ pub fn render_alerts_panel(
                         )
                         .fill(theme.bg())
                         .stroke(Stroke::new(1.0, theme.line_2()))
-                        .corner_radius(CornerRadius::same(2))
+                        .corner_radius(CornerRadius::same(6))
                         .min_size(egui::vec2(q_w, 19.0));
                         if ui.add(btn).clicked() {
                             state.target_price_input = pct.to_string();
@@ -531,7 +531,7 @@ pub fn render_alerts_panel(
                         )
                         .fill(theme.bg())
                         .stroke(Stroke::new(1.0, theme.line_2()))
-                        .corner_radius(CornerRadius::same(2))
+                        .corner_radius(CornerRadius::same(6))
                         .min_size(egui::vec2(q_w, 19.0));
                         if ui.add(btn).clicked() {
                             state.target_price_input = format_price(last_px * mult);
@@ -566,7 +566,7 @@ pub fn render_alerts_panel(
                             theme.line_2()
                         },
                     ))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .min_size(egui::vec2(mode_w, 20.0));
                     if ui.add(btn).clicked() {
                         state.recurring_input = is_rep;
@@ -593,7 +593,7 @@ pub fn render_alerts_panel(
                         )
                         .fill(if active { theme.sel() } else { theme.bg() })
                         .stroke(Stroke::new(1.0, theme.line_2()))
-                        .corner_radius(CornerRadius::same(2))
+                        .corner_radius(CornerRadius::same(6))
                         .min_size(egui::vec2(cd_w, 18.0));
                         if ui.add(btn).clicked() {
                             state.cooldown_secs_input = secs;
@@ -619,7 +619,7 @@ pub fn render_alerts_panel(
                     .color(theme.on_accent()),
             )
             .fill(theme.accent())
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .min_size(egui::vec2(inner_w, 26.0));
             if ui.add(create_btn).clicked() {
                 match state
@@ -740,7 +740,7 @@ pub fn render_alerts_panel(
                 let resp = Frame::NONE
                     .fill(theme.bg())
                     .stroke(Stroke::new(1.0, theme.line_2()))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.set_min_width((list_w - 18.0).max(110.0));
@@ -794,7 +794,7 @@ pub fn render_alerts_panel(
                                 )
                                 .fill(theme.bar_2())
                                 .stroke(Stroke::new(1.0, theme.line_2()))
-                                .corner_radius(CornerRadius::same(2))
+                                .corner_radius(CornerRadius::same(6))
                                 .min_size(egui::vec2(32.0, 17.0));
                                 if ui.add(del_btn).clicked() {
                                     delete_id = Some(alert.id.clone());
@@ -808,7 +808,7 @@ pub fn render_alerts_panel(
                                     )
                                     .fill(theme.bar_2())
                                     .stroke(Stroke::new(1.0, theme.line_2()))
-                                    .corner_radius(CornerRadius::same(2))
+                                    .corner_radius(CornerRadius::same(6))
                                     .min_size(egui::vec2(42.0, 17.0));
                                     if ui
                                         .add(rearm_btn)

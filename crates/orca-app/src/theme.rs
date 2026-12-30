@@ -117,29 +117,29 @@ pub struct ThemeTokens {
 
 impl ThemeTokens {
     pub const OBSIDIAN: Self = Self {
-        bg: Color32::from_rgb(0x00, 0x00, 0x00),
-        panel: Color32::from_rgb(0x0f, 0x0f, 0x0f),
-        bar: Color32::from_rgb(0x1c, 0x1c, 0x1c),
-        bar_2: Color32::from_rgb(0x0f, 0x0f, 0x0f),
-        line: Color32::from_rgb(0x2e, 0x2e, 0x2e),
-        line_2: Color32::from_rgb(0x1f, 0x1f, 0x1f),
-        accent: Color32::from_rgb(0xf2, 0xf2, 0xf2),
-        accent_dim: Color32::from_rgb(0x9e, 0x9e, 0x9e),
-        on_accent: Color32::from_rgb(0x0f, 0x0f, 0x0f),
-        code_bg: Color32::from_rgb(0x18, 0x18, 0x18),
-        text: Color32::from_rgb(0xff, 0xff, 0xff),
-        text_2: Color32::from_rgb(0xdb, 0xdb, 0xdb),
-        muted: Color32::from_rgb(0x9a, 0x9a, 0x9a),
-        up: Color32::from_rgb(0x08, 0x99, 0x81),
-        down: Color32::from_rgb(0xf5, 0x47, 0x56),
+        bg: Color32::from_rgb(0x0c, 0x0f, 0x17),
+        panel: Color32::from_rgb(0x13, 0x17, 0x22),
+        bar: Color32::from_rgb(0x1e, 0x22, 0x2d),
+        bar_2: Color32::from_rgb(0x17, 0x1b, 0x26),
+        line: Color32::from_rgb(0x2a, 0x2e, 0x39),
+        line_2: Color32::from_rgb(0x22, 0x26, 0x33),
+        accent: Color32::from_rgb(0xf0, 0xf3, 0xfa),
+        accent_dim: Color32::from_rgb(0xa3, 0xa8, 0xb8),
+        on_accent: Color32::from_rgb(0x13, 0x17, 0x22),
+        code_bg: Color32::from_rgb(0x1a, 0x1e, 0x29),
+        text: Color32::from_rgb(0xe6, 0xe9, 0xf0),
+        text_2: Color32::from_rgb(0xd1, 0xd4, 0xdc),
+        muted: Color32::from_rgb(0x9a, 0xa0, 0xae),
+        up: Color32::from_rgb(0x08, 0xa8, 0x8a),
+        down: Color32::from_rgb(0xf7, 0x52, 0x5f),
         warn: Color32::from_rgb(0xf5, 0xb7, 0x49),
-        warn_bg: Color32::from_rgb(0x26, 0x1e, 0x11),
-        crit_bg: Color32::from_rgb(0x2b, 0x12, 0x16),
-        sel: Color32::from_rgb(0x26, 0x26, 0x26),
-        log_bg: Color32::BLACK,
-        s1: Color32::from_rgb(0x5b, 0x9c, 0xf6),
-        up_bg: [8, 153, 129, 36],
-        down_bg: [242, 54, 69, 38],
+        warn_bg: Color32::from_rgb(0x29, 0x21, 0x12),
+        crit_bg: Color32::from_rgb(0x2d, 0x16, 0x1b),
+        sel: Color32::from_rgb(0x26, 0x2b, 0x38),
+        log_bg: Color32::from_rgb(0x0c, 0x0f, 0x17),
+        s1: Color32::from_rgb(0x6a, 0xa4, 0xff),
+        up_bg: [8, 168, 138, 36],
+        down_bg: [247, 82, 95, 38],
         badge_perp_fg: Color32::from_rgb(0xe6, 0xb3, 0x6a),
         badge_perp_bg: [230, 179, 106, 26],
         badge_perp_border: [230, 179, 106, 76],
@@ -150,39 +150,42 @@ impl ThemeTokens {
 
     pub const PITCH_BLACK: Self = Self {
         bg: Color32::from_rgb(0x00, 0x00, 0x00),
-        panel: Color32::from_rgb(0x07, 0x07, 0x07),
-        bar: Color32::from_rgb(0x14, 0x14, 0x14),
-        bar_2: Color32::from_rgb(0x00, 0x00, 0x00),
-        line: Color32::from_rgb(0x26, 0x26, 0x26),
-        line_2: Color32::from_rgb(0x1a, 0x1a, 0x1a),
-        sel: Color32::from_rgb(0x20, 0x20, 0x20),
+        panel: Color32::from_rgb(0x0b, 0x0d, 0x12),
+        bar: Color32::from_rgb(0x14, 0x18, 0x21),
+        bar_2: Color32::from_rgb(0x0e, 0x11, 0x18),
+        line: Color32::from_rgb(0x25, 0x29, 0x35),
+        line_2: Color32::from_rgb(0x1a, 0x1e, 0x27),
+        on_accent: Color32::from_rgb(0x0b, 0x0d, 0x12),
+        code_bg: Color32::from_rgb(0x12, 0x15, 0x1e),
+        sel: Color32::from_rgb(0x20, 0x24, 0x30),
+        log_bg: Color32::from_rgb(0x00, 0x00, 0x00),
         ..Self::OBSIDIAN
     };
 
     pub const LIGHT: Self = Self {
-        bg: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+        bg: Color32::from_rgb(0xeb, 0xeb, 0xeb),
         panel: Color32::WHITE,
-        bar: Color32::from_rgb(0xeb, 0xeb, 0xeb),
-        bar_2: Color32::WHITE,
-        line: Color32::from_rgb(0xdb, 0xdb, 0xdb),
-        line_2: Color32::from_rgb(0xeb, 0xeb, 0xeb),
-        accent: Color32::from_rgb(0x0f, 0x0f, 0x0f),
-        accent_dim: Color32::from_rgb(0x59, 0x59, 0x59),
+        bar: Color32::from_rgb(0xf4, 0xf6, 0xfa),
+        bar_2: Color32::from_rgb(0xf8, 0xf9, 0xfd),
+        line: Color32::from_rgb(0xe0, 0xe3, 0xeb),
+        line_2: Color32::from_rgb(0xeb, 0xed, 0xf4),
+        accent: Color32::from_rgb(0x13, 0x17, 0x22),
+        accent_dim: Color32::from_rgb(0x5d, 0x60, 0x6b),
         on_accent: Color32::WHITE,
-        code_bg: Color32::from_rgb(0xf2, 0xf2, 0xf2),
-        text: Color32::from_rgb(0x0f, 0x0f, 0x0f),
-        text_2: Color32::from_rgb(0x2e, 0x2e, 0x2e),
-        muted: Color32::from_rgb(0x59, 0x59, 0x59),
+        code_bg: Color32::from_rgb(0xf0, 0xf3, 0xfa),
+        text: Color32::from_rgb(0x13, 0x17, 0x22),
+        text_2: Color32::from_rgb(0x2a, 0x2e, 0x39),
+        muted: Color32::from_rgb(0x5d, 0x60, 0x6b),
         up: Color32::from_rgb(0x06, 0x76, 0x63),
         down: Color32::from_rgb(0xc4, 0x23, 0x33),
         warn: Color32::from_rgb(0x8f, 0x51, 0x06),
         warn_bg: Color32::from_rgb(0xfb, 0xf2, 0xdd),
         crit_bg: Color32::from_rgb(0xfd, 0xec, 0xee),
-        sel: Color32::from_rgb(0xeb, 0xeb, 0xeb),
+        sel: Color32::from_rgb(0xe8, 0xee, 0xfb),
         log_bg: Color32::WHITE,
         s1: Color32::from_rgb(0x1e, 0x53, 0xe5),
-        up_bg: [6, 118, 99, 28],
-        down_bg: [196, 35, 51, 28],
+        up_bg: [6, 118, 99, 24],
+        down_bg: [196, 35, 51, 24],
         badge_perp_fg: Color32::from_rgb(0x8a, 0x4b, 0x08),
         badge_perp_bg: [138, 75, 8, 22],
         badge_perp_border: [138, 75, 8, 68],
@@ -281,11 +284,23 @@ impl OrcaTheme {
         self.tokens.bg
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn canvas(&self) -> Color32 {
-        match self.resolved() {
-            ResolvedTheme::Dark => Color32::BLACK,
-            ResolvedTheme::Light => self.tokens.panel,
+        self.tokens.panel
+    }
+
+    pub const fn is_dark(&self) -> bool {
+        matches!(self.resolved(), ResolvedTheme::Dark)
+    }
+
+    pub const fn brand_blue(&self) -> Color32 {
+        Color32::from_rgb(0x29, 0x62, 0xff)
+    }
+
+    pub fn brand_blue_tint(&self) -> Color32 {
+        if self.is_dark() {
+            Color32::from_rgba_unmultiplied(41, 98, 255, 44)
+        } else {
+            Color32::from_rgb(0xe8, 0xee, 0xfb)
         }
     }
 
@@ -509,47 +524,171 @@ fn visuals_for_tokens(dark_mode: bool, tokens: &ThemeTokens) -> Visuals {
     visuals.warn_fg_color = tokens.warn;
     visuals.error_fg_color = tokens.down;
     visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    if !dark_mode {
-        visuals.window_shadow = egui::Shadow::NONE;
-        visuals.popup_shadow = egui::Shadow::NONE;
-    }
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    let shadow_color = if dark_mode {
+        Color32::from_black_alpha(110)
+    } else {
+        Color32::from_black_alpha(26)
+    };
+    let shadow_offset = if dark_mode { [0, 6] } else { [0, 4] };
+    let shadow_blur = if dark_mode { 18 } else { 16 };
+    visuals.window_shadow = egui::Shadow {
+        offset: shadow_offset,
+        blur: shadow_blur,
+        spread: 0,
+        color: shadow_color,
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: shadow_offset,
+        blur: shadow_blur,
+        spread: 0,
+        color: shadow_color,
+    };
     visuals.window_stroke = Stroke::new(1.0, tokens.line);
     visuals.selection.bg_fill = tokens.sel;
-    visuals.selection.stroke = Stroke::new(1.5, tokens.accent);
-    visuals.text_cursor.stroke = Stroke::new(1.5, tokens.accent);
+    visuals.selection.stroke = Stroke::new(1.5, tokens.s1);
+    visuals.text_cursor.stroke = Stroke::new(1.5, tokens.s1);
 
     visuals.widgets.noninteractive.weak_bg_fill = tokens.panel;
     visuals.widgets.noninteractive.bg_fill = tokens.panel;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tokens.line);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, tokens.text);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.inactive.weak_bg_fill = tokens.panel;
     visuals.widgets.inactive.bg_fill = tokens.bar;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.line);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_2);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.hovered.weak_bg_fill = tokens.sel;
     visuals.widgets.hovered.bg_fill = tokens.sel;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.muted);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.line);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.active.weak_bg_fill = tokens.sel;
     visuals.widgets.active.bg_fill = tokens.sel;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, tokens.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, tokens.accent);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5, tokens.s1);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, tokens.s1);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.open.weak_bg_fill = tokens.sel;
     visuals.widgets.open.bg_fill = tokens.panel;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, tokens.line);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, tokens.text);
-    visuals.widgets.open.corner_radius = CornerRadius::same(8);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
 
     visuals
+}
+
+#[allow(dead_code)]
+pub fn card_frame(theme: &OrcaTheme) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(theme.panel())
+        .stroke(Stroke::new(1.0, theme.line()))
+        .corner_radius(CornerRadius::same(8))
+}
+
+#[allow(dead_code)]
+pub fn popup_frame(theme: &OrcaTheme) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(theme.panel())
+        .stroke(Stroke::new(1.0, theme.line()))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(12))
+}
+
+#[allow(dead_code)]
+pub fn pill_button<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> egui::Button<'a> {
+    let fg = if active { theme.s1() } else { theme.text_2() };
+    let text = egui::RichText::new(label).size(11.5).color(fg);
+    let text = if active { text.strong() } else { text };
+    let mut btn = egui::Button::new(text)
+        .corner_radius(CornerRadius::same(6))
+        .selected(active);
+    if active {
+        btn = btn.fill(theme.brand_blue_tint()).stroke(Stroke::NONE);
+    } else {
+        btn = btn.fill(theme.bar()).stroke(Stroke::NONE);
+    }
+    btn
+}
+
+#[allow(dead_code)]
+pub fn primary_cta_button<'a>(theme: &OrcaTheme, label: &'a str) -> egui::Button<'a> {
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(12.0)
+            .strong()
+            .color(theme.primary_btn_fg()),
+    )
+    .fill(theme.primary_btn_bg())
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(8))
+}
+
+/// Registers crisp OS UI and monospace fonts at highest priority without wiping `egui-charts` emoji fallbacks.
+pub fn install_system_ui_fonts(ctx: &egui::Context) {
+    #[cfg(not(test))]
+    {
+        use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+        use egui::{FontData, FontFamily};
+
+        let sans_candidates: &[&str] = if cfg!(target_os = "windows") {
+            &[
+                r"C:\Windows\Fonts\segoeui.ttf",
+                r"C:\Windows\Fonts\arial.ttf",
+            ]
+        } else if cfg!(target_os = "macos") {
+            &[
+                "/System/Library/Fonts/SFNS.ttf",
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+            ]
+        } else {
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ]
+        };
+        if let Some(bytes) = sans_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+            ctx.add_font(FontInsert::new(
+                "orca_system_ui",
+                FontData::from_owned(bytes),
+                vec![InsertFontFamily {
+                    family: FontFamily::Proportional,
+                    priority: FontPriority::Highest,
+                }],
+            ));
+        }
+
+        let mono_candidates: &[&str] = if cfg!(target_os = "windows") {
+            &[
+                r"C:\Windows\Fonts\CascadiaMono.ttf",
+                r"C:\Windows\Fonts\consola.ttf",
+            ]
+        } else if cfg!(target_os = "macos") {
+            &["/System/Library/Fonts/Menlo.ttc"]
+        } else {
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            ]
+        };
+        if let Some(bytes) = mono_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+            ctx.add_font(FontInsert::new(
+                "orca_system_mono",
+                FontData::from_owned(bytes),
+                vec![InsertFontFamily {
+                    family: FontFamily::Monospace,
+                    priority: FontPriority::Highest,
+                }],
+            ));
+        }
+    }
+    #[cfg(test)]
+    let _ = ctx;
 }
 
 #[cfg(test)]
@@ -563,21 +702,22 @@ mod tests {
         let mut theme = OrcaTheme::default();
         assert_eq!(theme.preference(), ThemePreference::Dark);
         assert_eq!(theme.dark_surface(), DarkSurface::Obsidian);
-        assert_eq!(theme.bg(), Color32::from_rgb(0x00, 0x00, 0x00));
-        assert_eq!(theme.panel(), Color32::from_rgb(0x0f, 0x0f, 0x0f));
-        assert_eq!(theme.accent(), Color32::from_rgb(0xf2, 0xf2, 0xf2));
-        assert_eq!(theme.link(), Color32::from_rgb(0x5b, 0x9c, 0xf6));
-        assert_eq!(theme.canvas(), Color32::BLACK);
-        assert_eq!(theme.up(), Color32::from_rgb(0x08, 0x99, 0x81));
-        assert_eq!(theme.down(), Color32::from_rgb(0xf5, 0x47, 0x56));
-        assert_eq!(theme.on_accent(), Color32::from_rgb(0x0f, 0x0f, 0x0f));
-        assert_eq!(theme.primary_btn_bg(), Color32::from_rgb(0xf2, 0xf2, 0xf2));
-        assert_eq!(theme.primary_btn_fg(), Color32::from_rgb(0x0f, 0x0f, 0x0f));
+        assert_eq!(theme.bg(), Color32::from_rgb(0x0c, 0x0f, 0x17));
+        assert_eq!(theme.panel(), Color32::from_rgb(0x13, 0x17, 0x22));
+        assert_eq!(theme.accent(), Color32::from_rgb(0xf0, 0xf3, 0xfa));
+        assert_eq!(theme.link(), Color32::from_rgb(0x6a, 0xa4, 0xff));
+        assert_eq!(theme.canvas(), Color32::from_rgb(0x13, 0x17, 0x22));
+        assert_eq!(theme.up(), Color32::from_rgb(0x08, 0xa8, 0x8a));
+        assert_eq!(theme.down(), Color32::from_rgb(0xf7, 0x52, 0x5f));
+        assert_eq!(theme.on_accent(), Color32::from_rgb(0x13, 0x17, 0x22));
+        assert_eq!(theme.primary_btn_bg(), Color32::from_rgb(0xf0, 0xf3, 0xfa));
+        assert_eq!(theme.primary_btn_fg(), Color32::from_rgb(0x13, 0x17, 0x22));
 
         theme.set_dark_surface(DarkSurface::PitchBlack);
         assert_eq!(theme.dark_surface(), DarkSurface::PitchBlack);
         assert_eq!(theme.bg(), Color32::from_rgb(0x00, 0x00, 0x00));
-        assert_eq!(theme.panel(), Color32::from_rgb(0x07, 0x07, 0x07));
+        assert_eq!(theme.panel(), Color32::from_rgb(0x0b, 0x0d, 0x12));
+        assert_eq!(theme.canvas(), Color32::from_rgb(0x0b, 0x0d, 0x12));
     }
 
     #[test]
@@ -585,22 +725,23 @@ mod tests {
         let mut theme = OrcaTheme::default();
         theme.set_preference(ThemePreference::Light);
         assert_eq!(theme.resolved(), ResolvedTheme::Light);
-        assert_eq!(theme.bg(), Color32::from_rgb(0xf2, 0xf2, 0xf2));
+        assert_eq!(theme.bg(), Color32::from_rgb(0xeb, 0xeb, 0xeb));
         assert_eq!(theme.panel(), Color32::WHITE);
-        assert_eq!(theme.accent(), Color32::from_rgb(0x0f, 0x0f, 0x0f));
+        assert_eq!(theme.canvas(), Color32::WHITE);
+        assert_eq!(theme.accent(), Color32::from_rgb(0x13, 0x17, 0x22));
         assert_eq!(theme.link(), Color32::from_rgb(0x1e, 0x53, 0xe5));
-        assert_eq!(theme.primary_btn_bg(), Color32::from_rgb(0x0f, 0x0f, 0x0f));
+        assert_eq!(theme.primary_btn_bg(), Color32::from_rgb(0x13, 0x17, 0x22));
         assert_eq!(theme.primary_btn_fg(), Color32::WHITE);
         let light_vis = theme.to_visuals();
-        assert_eq!(light_vis.window_shadow, egui::Shadow::NONE);
-        assert_eq!(light_vis.popup_shadow, egui::Shadow::NONE);
+        assert_eq!(light_vis.window_shadow.color, Color32::from_black_alpha(26));
+        assert_eq!(light_vis.popup_shadow.color, Color32::from_black_alpha(26));
 
         theme.set_preference(ThemePreference::System);
         assert!(!theme.sync_system_theme(Some(egui::Theme::Dark)));
         assert_eq!(theme.resolved(), ResolvedTheme::Dark);
         assert!(theme.sync_system_theme(Some(egui::Theme::Light)));
         assert_eq!(theme.resolved(), ResolvedTheme::Light);
-        assert_eq!(theme.bg(), Color32::from_rgb(0xf2, 0xf2, 0xf2));
+        assert_eq!(theme.bg(), Color32::from_rgb(0xeb, 0xeb, 0xeb));
     }
 
     fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
@@ -660,6 +801,7 @@ mod tests {
                 ("down/panel", theme.down(), theme.panel()),
                 ("up/bar", theme.up(), theme.bar()),
                 ("down/bar", theme.down(), theme.bar()),
+                ("brand_blue_cta", Color32::WHITE, theme.brand_blue()),
             ] {
                 let ratio = contrast_ratio(fg, bg);
                 assert!(
@@ -694,7 +836,7 @@ mod tests {
         let restored = OrcaTheme::load_from_db(&db);
         assert_eq!(restored.preference(), ThemePreference::Light);
         assert_eq!(restored.dark_surface(), DarkSurface::PitchBlack);
-        assert_eq!(restored.bg(), Color32::from_rgb(0xf2, 0xf2, 0xf2));
+        assert_eq!(restored.bg(), Color32::from_rgb(0xeb, 0xeb, 0xeb));
 
         restored.save_to_db(&db).ok();
         let ctx = egui::Context::default();

@@ -539,10 +539,10 @@ fn draw_equity_curve(ui: &mut egui::Ui, theme: &OrcaTheme, curve: &[f64]) {
     let w = ui.available_width().max(120.0);
     let h = 44.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(2), theme.bg());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), theme.bg());
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line_2()),
         egui::StrokeKind::Inside,
     );
@@ -677,7 +677,7 @@ pub fn render_journal_panel(
                             .color(theme.on_accent()),
                     )
                     .fill(theme.accent())
-                    .corner_radius(CornerRadius::same(2)),
+                    .corner_radius(CornerRadius::same(6)),
                 )
                 .clicked()
             {
@@ -779,7 +779,7 @@ pub fn render_journal_panel(
                                     1.0,
                                     if selected { theme.accent() } else { theme.line_2() },
                                 ))
-                                .corner_radius(CornerRadius::same(2))
+                                .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(6, 3))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {

@@ -80,10 +80,10 @@ fn draw_news_fallback_thumb(
 ) {
     let (rect, _) = ui.allocate_exact_size(thumb_size, Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+    p.rect_filled(rect, CornerRadius::same(6), theme.bar_2());
     p.rect_stroke(
         rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -124,14 +124,14 @@ fn draw_news_thumb(
     if let Some(tex) = tex {
         let (rect, _) = ui.allocate_exact_size(thumb_size, Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+        p.rect_filled(rect, CornerRadius::same(6), theme.bar_2());
         egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), thumb_size))
             .fit_to_exact_size(thumb_size)
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .paint_at(ui, rect);
         p.rect_stroke(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::same(6),
             Stroke::new(1.0, theme.line()),
             egui::StrokeKind::Inside,
         );
@@ -314,7 +314,7 @@ pub fn render_news_wire_panel(
                                         .color(theme.on_accent()),
                                 )
                                 .fill(theme.accent())
-                                .corner_radius(CornerRadius::same(2));
+                                .corner_radius(CornerRadius::same(6));
                                 if ui.add(retry_btn).clicked() {
                                     pick = Some(NewsPanelAction::Sync);
                                 }
@@ -380,7 +380,7 @@ pub fn render_news_wire_panel(
                                                             1.0,
                                                             if is_hi { theme.down() } else { theme.line() },
                                                         ))
-                                                        .corner_radius(CornerRadius::same(2))
+                                                        .corner_radius(CornerRadius::same(6))
                                                         .inner_margin(Margin::symmetric(3, 0))
                                                         .show(ui, |ui| {
                                                             ui.label(

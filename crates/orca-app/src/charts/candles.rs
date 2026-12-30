@@ -47,8 +47,8 @@ pub fn to_egui_charts_theme(theme: &OrcaTheme) -> Theme {
     out.ui.text = theme.text();
     out.ui.text_secondary = theme.text_2();
     out.ui.text_muted = theme.muted();
-    out.ui.btn_bg_hover = theme.bar();
-    out = out.with_accent(theme.accent());
+    out.ui.btn_bg_hover = theme.sel();
+    out = out.with_accent(theme.s1());
     out.ui.focus = egui::Color32::TRANSPARENT;
 
     out.ui.border = theme.line_2();
@@ -62,16 +62,24 @@ pub fn to_egui_charts_theme(theme: &OrcaTheme) -> Theme {
     out.ui.take_profit = theme.up();
     out.ui.stop_loss = theme.down();
 
-    out.chart.bg = theme.bg();
-    out.chart.bg_axis = theme.bg();
+    out.chart.bg = theme.canvas();
+    out.chart.bg_axis = theme.canvas();
     out.chart.bg_tooltip = theme.bar();
-    out.chart.grid_line = theme.line_2();
-    out.chart.grid_line_major = theme.line();
-    out.chart.axis_text = theme.text();
+    out.chart.grid_line = if is_dark {
+        egui::Color32::from_rgba_unmultiplied(42, 46, 57, 90)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(224, 227, 235, 160)
+    };
+    out.chart.grid_line_major = theme.line_2();
+    out.chart.axis_text = theme.text_2();
     out.chart.axis_text_secondary = theme.muted();
     out.chart.crosshair_line = theme.muted();
-    out.chart.crosshair_label_bg = theme.bar();
-    out.chart.crosshair_label_text = theme.text();
+    out.chart.crosshair_label_bg = if is_dark {
+        egui::Color32::from_rgb(0x36, 0x3a, 0x45)
+    } else {
+        egui::Color32::from_rgb(0x13, 0x17, 0x22)
+    };
+    out.chart.crosshair_label_text = egui::Color32::WHITE;
     out.chart.candle_up = theme.up();
     out.chart.candle_down = theme.down();
 

@@ -8,7 +8,6 @@ use egui::{
 use orca_core::market_ipc::MarketTick;
 
 use crate::theme::{OrcaTheme, ResolvedTheme};
-use crate::views::alpha::workspace::render_code_badge;
 use crate::views::monitor::logos::{fallback_logo_badge, SymbolLogoCache};
 use crate::views::monitor::models::WatchlistRow;
 use crate::views::monitor::DailyChangeCacheEntry;
@@ -61,16 +60,18 @@ pub enum HeatmapSizingMetric {
     Rank,
     Equal,
     Volume24h,
+    Volatility,
 }
 
 impl HeatmapSizingMetric {
-    pub const ALL: [Self; 3] = [Self::Rank, Self::Equal, Self::Volume24h];
+    pub const ALL: [Self; 4] = [Self::Rank, Self::Equal, Self::Volume24h, Self::Volatility];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Rank => "Visual rank",
+            Self::Rank => "Market cap / Rank",
             Self::Equal => "Equal size",
             Self::Volume24h => "Volume 24h",
+            Self::Volatility => "Volatility |%Chg|",
         }
     }
 }
@@ -78,27 +79,34 @@ impl HeatmapSizingMetric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeatmapLayoutMode {
     #[default]
-    Spiral,
     Squarified,
+    Spiral,
+    Flat,
 }
 
 impl HeatmapLayoutMode {
-    pub const ALL: [Self; 2] = [Self::Spiral, Self::Squarified];
+    pub const ALL: [Self; 3] = [Self::Squarified, Self::Spiral, Self::Flat];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Spiral => "Spiral treemap",
             Self::Squarified => "Grouped treemap",
+            Self::Spiral => "Spiral treemap",
+            Self::Flat => "No grouping",
         }
     }
 }
+
+const SCALE_OPTIONS: [f64; 3] = [1.5, 3.0, 5.0];
 
 #[derive(Debug, Clone)]
 pub struct HeatmapViewState {
     pub filter: HeatmapMarketFilter,
     pub focused_group: Option<String>,
+    pub focused_subsector: Option<String>,
     pub sizing: HeatmapSizingMetric,
     pub layout: HeatmapLayoutMode,
+    pub scale_pct: f64,
+    pub live_only: bool,
     pub search: String,
     pub zoom: f32,
     pub pan: Vec2,
@@ -109,8 +117,11 @@ impl Default for HeatmapViewState {
         Self {
             filter: HeatmapMarketFilter::All,
             focused_group: None,
+            focused_subsector: None,
             sizing: HeatmapSizingMetric::Rank,
-            layout: HeatmapLayoutMode::Spiral,
+            layout: HeatmapLayoutMode::Squarified,
+            scale_pct: 3.0,
+            live_only: false,
             search: String::new(),
             zoom: 1.0,
             pan: Vec2::ZERO,
@@ -121,6 +132,7 @@ impl Default for HeatmapViewState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeatmapViewAction {
     SelectSymbol(String),
+    OpenScreener,
     FetchSymbolLogos(Vec<String>),
     EnqueueDailyChanges(Vec<String>),
 }
@@ -130,6 +142,7 @@ pub struct FullHeatmapItem {
     pub symbol: String,
     pub name: String,
     pub category: String,
+    pub subsector: String,
     pub value: f64,
     pub price: Option<f64>,
     pub change_pct: Option<f64>,
@@ -434,47 +447,98 @@ fn all_preset_seeds() -> impl Iterator<Item = &'static PresetSeed> {
         .chain(INDICES_SEEDS.iter())
 }
 
+fn strip_broker_suffix(sym: &str) -> &str {
+    let s = sym
+        .strip_suffix("_PERP")
+        .or_else(|| sym.strip_suffix("_SPOT"))
+        .or_else(|| sym.strip_suffix(".PERP"))
+        .or_else(|| sym.strip_suffix(".SPOT"))
+        .or_else(|| sym.strip_suffix("247M"))
+        .or_else(|| sym.strip_suffix("247"))
+        .unwrap_or(sym);
+    if s.len() == 7 && s.ends_with('M') && s[..6].bytes().all(|b| b.is_ascii_alphabetic()) {
+        &s[..6]
+    } else {
+        s
+    }
+}
+
+fn is_iso_fx_pair(code: &str) -> bool {
+    const CCY: &[&str] = &[
+        "USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SGD", "HKD", "CNH", "CNY", "IDR",
+        "KRW", "INR", "MXN", "ZAR", "TRY", "SEK", "NOK", "DKK", "PLN", "THB", "MYR", "PHP", "BRL",
+        "HUF", "CZK", "ILS",
+    ];
+    code.len() == 6
+        && code.bytes().all(|b| b.is_ascii_alphabetic())
+        && &code[..3] != &code[3..]
+        && CCY.contains(&&code[..3])
+        && CCY.contains(&&code[3..])
+}
+
 pub fn infer_category(raw_cat: &str, symbol: &str) -> &'static str {
     let sym = symbol.trim().to_ascii_uppercase();
     if let Some(found) = all_preset_seeds().find(|s| s.symbol == sym) {
         return found.category;
     }
-    let bare = sym
-        .strip_suffix("_PERP")
-        .or_else(|| sym.strip_suffix("_SPOT"))
-        .or_else(|| sym.strip_suffix(".PERP"))
-        .unwrap_or(sym.as_str());
+    let bare = strip_broker_suffix(&sym);
     if let Some(found) = all_preset_seeds().find(|s| s.symbol == bare) {
         return found.category;
     }
 
     let t = raw_cat.trim().to_ascii_lowercase();
     if t.contains("crypto")
+        || sym.ends_with("_PERP")
+        || sym.ends_with("_SPOT")
         || bare.ends_with("USDT")
-        || bare.ends_with("BTC")
-        || bare.ends_with("ETH")
+        || bare.ends_with("USDC")
+        || bare.ends_with("BUSD")
+        || matches!(bare, "BTCUSD" | "ETHUSD" | "SOLUSD" | "XRPUSD" | "BNBUSD" | "ADAUSD" | "DOGEUSD" | "LTCUSD" | "AVAXUSD")
     {
         return "crypto";
     }
-    if t.contains("index") || t.contains("indices") || bare.starts_with("FH_") {
-        return "indices";
-    }
-    if t.contains("metal") {
+    if t.contains("metal")
+        || bare.starts_with("XAU")
+        || bare.starts_with("XAG")
+        || bare.starts_with("XPT")
+        || bare.starts_with("XPD")
+    {
         return "metals";
     }
-    if t.contains("commodity") || t.contains("energy") {
+    if t.contains("commodity")
+        || t.contains("energy")
+        || matches!(
+            bare,
+            "XTIUSD" | "XBRUSD" | "USOIL" | "UKOIL" | "WTI" | "BRENT" | "XNGUSD" | "NAT.GAS" | "NATGAS" | "XCUUSD" | "XALUSD" | "XNIUSD" | "COPPER"
+        )
+    {
         return "commodities";
     }
-    if t == "bond" || t == "credit" {
+    if t.contains("index")
+        || t.contains("indices")
+        || bare.starts_with("FH_")
+        || matches!(
+            bare,
+            "US100" | "US500" | "US30" | "USTEC" | "SPX500" | "NAS100" | "DE40" | "GER40" | "DE30" | "UK100" | "JP225" | "JPN225" | "HK50" | "AUS200" | "AU200" | "EU50" | "FR40" | "CAC40" | "ES35" | "IT40" | "STOXX50" | "DXY" | "VIX" | "IHSG" | "JKSE" | "NIFTY" | "NIFTY50"
+        )
+    {
+        return "indices";
+    }
+    if t == "bond"
+        || t == "credit"
+        || matches!(bare, "US10Y" | "US02Y" | "US05Y" | "US30Y" | "DE10Y" | "JP10Y" | "UK10Y")
+        || bare.contains("BOND")
+        || bare.contains("TREASURY")
+    {
         return "bonds";
     }
-    if t == "fund" || t == "etf" {
+    if t == "fund" || t == "etf" || matches!(bare, "SPY" | "QQQ" | "IWM" | "DIA" | "GLD" | "SLV" | "TLT" | "HYG" | "EEM" | "XLK" | "XLF" | "XLE" | "XLV") {
         return "funds";
     }
-    if t.contains("forex") || t.contains("fx") || t.contains("currency") {
+    if t.contains("forex") || t.contains("fx") || t.contains("currency") || is_iso_fx_pair(bare) {
         return "forex";
     }
-    if t.contains("idx") || t.contains("indonesia") {
+    if t.contains("idx") || t.contains("indonesia") || bare.ends_with(".JK") {
         return "stocks_idx";
     }
     if t.contains("china") || t.contains("asia") {
@@ -483,7 +547,68 @@ pub fn infer_category(raw_cat: &str, symbol: &str) -> &'static str {
     if t.contains("equity") || t.contains("stock") {
         return "stocks_us";
     }
+    if bare.len() <= 5 && bare.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return "stocks_us";
+    }
     "other"
+}
+
+pub fn infer_subsector(category: &str, symbol: &str) -> &'static str {
+    let bare = strip_broker_suffix(&symbol.trim().to_ascii_uppercase())
+        .trim_end_matches(".JK")
+        .to_string();
+    let s = bare.as_str();
+    match category {
+        "stocks_us" => {
+            if matches!(s, "NVDA" | "AAPL" | "AVGO" | "TSM" | "AMD" | "INTC" | "QCOM" | "AMAT" | "MU" | "ASML" | "MRVL" | "CSCO" | "WDC" | "TEL" | "HPE" | "ARM" | "TXN" | "ADI" | "KLAC" | "LRCX" | "DELL" | "SMCI" | "NXPI") {
+                "Electronic technology"
+            } else if matches!(s, "MSFT" | "GOOGL" | "GOOG" | "META" | "ORCL" | "CRM" | "NFLX" | "NOW" | "IBM" | "INTU" | "PLTR" | "PANW" | "APP" | "FTNT" | "DDOG" | "ADBE" | "CRWD" | "ADP" | "SNPS" | "CDNS" | "ACN" | "UBER" | "SNOW" | "SHOP" | "SQ" | "MSTR" | "COIN") {
+                "Technology services"
+            } else if matches!(s, "BRKB" | "BRK.B" | "JPM" | "V" | "MA" | "BAC" | "AXP" | "MS" | "GS" | "BLK" | "SPGI" | "KKR" | "HOOD" | "WFC" | "C" | "SCHW" | "BX" | "ICE" | "CME" | "PYPL") {
+                "Finance"
+            } else if matches!(s, "LLY" | "UNH" | "NVO" | "JNJ" | "ABBV" | "MRK" | "PFE" | "TMO" | "ABT" | "DHR" | "ISRG" | "AMGN" | "GILD" | "VRTX" | "BMY" | "CVS" | "MDT") {
+                "Health technology"
+            } else if matches!(s, "AMZN" | "WMT" | "COST" | "PG" | "HD" | "KO" | "PEP" | "DIS" | "TSLA" | "MCD" | "NKE" | "SBUX" | "TGT" | "LOW" | "PM" | "CL" | "MO") {
+                "Retail & consumer"
+            } else {
+                "Energy & industrials"
+            }
+        }
+        "crypto" => {
+            if matches!(s, "BTCUSDT" | "ETHUSDT" | "SOLUSDT" | "BNBUSDT" | "XRPUSDT" | "ADAUSDT" | "AVAXUSDT" | "DOTUSDT" | "NEARUSDT" | "APTUSDT" | "SUIUSDT" | "KASUSDT" | "TRXUSDT" | "TONUSDT" | "LTCUSDT" | "BCHUSDT" | "ATOMUSDT" | "ICPUSDT" | "BTCUSD" | "ETHUSD" | "SOLUSD") {
+                "Layer 1 & majors"
+            } else if matches!(s, "AAVEUSDT" | "UNIUSDT" | "LINKUSDT" | "MKRUSDT" | "RUNEUSDT" | "LDOUSDT" | "CRVUSDT" | "COMPUSDT" | "SUSHIUSDT" | "DYDXUSDT" | "GMXUSDT") {
+                "DeFi & infrastructure"
+            } else if matches!(s, "ARBUSDT" | "OPUSDT" | "TIAUSDT" | "SEIUSDT" | "FETUSDT" | "RENDERUSDT" | "TAOUSDT" | "INJUSDT" | "POLUSDT" | "MATICUSDT" | "STRKUSDT" | "WLDUSDT") {
+                "Layer 2 & AI"
+            } else {
+                "Perpetuals & alts"
+            }
+        }
+        "stocks_idx" => {
+            if matches!(s, "BBCA" | "BBRI" | "BMRI" | "BBNI" | "BRIS" | "ARTO" | "BBTN" | "BDMN" | "BNGA" | "CASA" | "SMMA") {
+                "IDX Banking & finance"
+            } else if matches!(s, "BYAN" | "AMMN" | "BREN" | "TPIA" | "EMAS" | "AADI" | "ADRO" | "PTBA" | "MEDC" | "ANTM" | "MDKA" | "PGAS" | "MBMA" | "CUAN" | "PTRO" | "PGEO" | "INCO" | "HRUM" | "ENRG" | "BRMS" | "BUMI" | "DOID" | "INDY" | "ITMG" | "ESSA") {
+                "IDX Energy & mining"
+            } else if matches!(s, "TLKM" | "MORA" | "DCII" | "ISAT" | "EXCL" | "TOWR" | "TBIG" | "GOTO" | "BUKA") {
+                "IDX Infra & digital"
+            } else if matches!(s, "ICBP" | "INDF" | "KLBF" | "UNVR" | "CPIN" | "MYOR" | "CMRY" | "GGRM" | "HMSP" | "SILO" | "MIKA" | "HEAL" | "ACES" | "MAPI" | "SRAJ") {
+                "IDX Consumer & health"
+            } else {
+                "IDX Property & industrial"
+            }
+        }
+        "forex" => {
+            if matches!(s, "EURUSD" | "USDJPY" | "GBPUSD" | "AUDUSD" | "USDCAD" | "USDCHF" | "NZDUSD") {
+                "Forex majors"
+            } else {
+                "Forex crosses"
+            }
+        }
+        "metals" => "Precious metals",
+        "commodities" => "Energy & commodities",
+        _ => group_label(category),
+    }
 }
 
 pub fn group_label(category: &str) -> &'static str {
@@ -506,9 +631,27 @@ fn find_preset_seed(sym: &str) -> Option<&'static PresetSeed> {
     all_preset_seeds().find(|s| s.symbol.eq_ignore_ascii_case(sym))
 }
 
-fn symbol_lookup_keys(sym: &str) -> [String; 3] {
+fn symbol_lookup_keys(sym: &str) -> Vec<String> {
     let up = sym.trim().to_ascii_uppercase();
-    [up.clone(), format!("{up}_PERP"), format!("{up}_SPOT")]
+    let mut keys = Vec::with_capacity(6);
+    keys.push(up.clone());
+    keys.push(format!("{up}_PERP"));
+    keys.push(format!("{up}_SPOT"));
+    if up == "BRKB" {
+        keys.push("BRK.B".to_string());
+        keys.push("BRK-B".to_string());
+    }
+    if let Some(base) = up.strip_suffix(".JK") {
+        if !base.is_empty() {
+            keys.push(base.to_string());
+        }
+    } else if up.len() == 4
+        && up.bytes().all(|b| b.is_ascii_alphabetic())
+        && IDX_STOCKS_SEEDS.iter().any(|s| s.symbol == up)
+    {
+        keys.push(format!("{up}.JK"));
+    }
+    keys
 }
 
 fn find_tick<'a>(ticks: &'a HashMap<String, MarketTick>, sym: &str) -> Option<&'a MarketTick> {
@@ -633,6 +776,13 @@ pub fn build_heatmap_items(
             }
         }
 
+        let subsector = infer_subsector(category, &sym);
+        if let Some(focused_sub) = state.focused_subsector.as_deref() {
+            if subsector != focused_sub {
+                continue;
+            }
+        }
+
         let in_watchlist = symbol_lookup_keys(&sym)
             .iter()
             .any(|k| watched_syms.contains(k));
@@ -645,7 +795,11 @@ pub fn build_heatmap_items(
             .or_else(|| row.map(|r| r.name.clone()).filter(|n| !n.is_empty()))
             .unwrap_or_else(|| sym.clone());
 
-        if !q.is_empty() && !sym.contains(&q) && !name.to_ascii_uppercase().contains(&q) {
+        if !q.is_empty()
+            && !sym.contains(&q)
+            && !name.to_ascii_uppercase().contains(&q)
+            && !subsector.to_ascii_uppercase().contains(&q)
+        {
             continue;
         }
 
@@ -655,19 +809,23 @@ pub fn build_heatmap_items(
             .or_else(|| row.map(|r| r.last).filter(|p| p.is_finite() && *p > 0.0))
             .or_else(|| seed.map(|s| s.price));
 
-        let Some(valid_price) = price.filter(|p| p.is_finite() && *p > 0.0) else {
-            continue;
-        };
-
-        let daily_chg = find_daily_entry(daily_cache, &sym)
-            .and_then(|entry| entry.baseline_close)
-            .and_then(|base| orca_core::daily_change::pct_change_from_baseline(valid_price, base));
+        let daily_chg = price.and_then(|valid_price| {
+            find_daily_entry(daily_cache, &sym)
+                .and_then(|entry| entry.baseline_close)
+                .and_then(|base| {
+                    orca_core::daily_change::pct_change_from_baseline(valid_price, base)
+                })
+        });
 
         let change_pct = tick
             .and_then(|t| t.chg24)
             .filter(|c| c.is_finite())
             .or_else(|| daily_chg.filter(|c| c.is_finite()))
             .or_else(|| row.and_then(|r| r.pct_24h).filter(|c| c.is_finite()));
+
+        if state.live_only && change_pct.is_none() {
+            continue;
+        }
 
         let volume_24h = row
             .and_then(|r| r.volume_24h)
@@ -676,15 +834,22 @@ pub fn build_heatmap_items(
         let market_cap = seed.and_then(|s| s.market_cap);
         let base_val = seed
             .map(|s| s.value)
-            .or_else(|| volume_24h.map(|v| (v / 1e6).max(1.0)))
-            .unwrap_or(1.0);
+            .or_else(|| volume_24h.map(|v| (v / 1e6).max(2.0)))
+            .unwrap_or_else(|| {
+                if change_pct.is_some() {
+                    6.0
+                } else {
+                    2.5
+                }
+            });
 
         items.push(FullHeatmapItem {
             symbol: sym,
             name,
             category: category.to_string(),
+            subsector: subsector.to_string(),
             value: base_val,
-            price: Some(valid_price),
+            price,
             change_pct,
             volume_24h,
             market_cap,
@@ -695,6 +860,15 @@ pub fn build_heatmap_items(
         HeatmapSizingMetric::Equal => {
             for it in &mut items {
                 it.value = 1.0;
+            }
+        }
+        HeatmapSizingMetric::Volatility => {
+            for it in &mut items {
+                it.value = it
+                    .change_pct
+                    .filter(|c| c.is_finite())
+                    .map(|c| c.abs().max(0.15))
+                    .unwrap_or(0.15);
             }
         }
         HeatmapSizingMetric::Volume24h => {
@@ -711,44 +885,126 @@ pub fn build_heatmap_items(
             }
         }
         HeatmapSizingMetric::Rank => {
-            let mut ranks: HashMap<String, usize> = HashMap::new();
-            let mut by_cat: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
-            for it in &items {
-                let score = it
-                    .market_cap
-                    .unwrap_or_else(|| it.volume_24h.unwrap_or(it.value));
-                by_cat
-                    .entry(it.category.clone())
-                    .or_default()
-                    .push((it.symbol.clone(), score));
+            let mut by_cat: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (idx, it) in items.iter().enumerate() {
+                by_cat.entry(it.category.clone()).or_default().push(idx);
             }
-            for list in by_cat.values_mut() {
-                list.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
-                for (idx, (sym, _)) in list.iter().enumerate() {
-                    ranks.insert(sym.clone(), idx);
+
+            for indices in by_cat.values() {
+                let mut anchored = Vec::new();
+                let mut tail = Vec::new();
+                for &idx in indices {
+                    let it = &items[idx];
+                    if it.market_cap.is_some() || find_preset_seed(&it.symbol).is_some() {
+                        anchored.push(idx);
+                    } else {
+                        tail.push(idx);
+                    }
                 }
-            }
-            for it in &mut items {
-                let raw = it.market_cap.unwrap_or(it.value);
-                if raw > 1.0 {
-                    it.value = raw.powf(0.62);
+
+                let mut anchored_sum = 0.0_f64;
+                let mut min_anchored = f64::INFINITY;
+                for &idx in &anchored {
+                    let raw = items[idx].market_cap.unwrap_or(items[idx].value).max(0.5);
+                    let w = raw.powf(0.90);
+                    items[idx].value = w;
+                    anchored_sum += w;
+                    min_anchored = min_anchored.min(w);
+                }
+
+                if tail.is_empty() {
+                    continue;
+                }
+
+                tail.sort_by(|&ia, &ib| {
+                    let a = &items[ia];
+                    let b = &items[ib];
+                    let a_has_pct = a.change_pct.is_some();
+                    let b_has_pct = b.change_pct.is_some();
+                    let a_vol = a.volume_24h.filter(|v| v.is_finite() && *v > 0.0);
+                    let b_vol = b.volume_24h.filter(|v| v.is_finite() && *v > 0.0);
+                    let a_tier = match (a_has_pct && a_vol.is_some(), a_has_pct, a.price.is_some()) {
+                        (true, _, _) => 0u8,
+                        (_, true, _) => 1u8,
+                        (_, _, true) => 2u8,
+                        _ => 3u8,
+                    };
+                    let b_tier = match (b_has_pct && b_vol.is_some(), b_has_pct, b.price.is_some()) {
+                        (true, _, _) => 0u8,
+                        (_, true, _) => 1u8,
+                        (_, _, true) => 2u8,
+                        _ => 3u8,
+                    };
+                    a_tier
+                        .cmp(&b_tier)
+                        .then_with(|| match a_tier {
+                            0 => b_vol
+                                .unwrap_or(0.0)
+                                .partial_cmp(&a_vol.unwrap_or(0.0))
+                                .unwrap_or(std::cmp::Ordering::Equal),
+                            1 => b
+                                .change_pct
+                                .unwrap_or(0.0)
+                                .abs()
+                                .partial_cmp(&a.change_pct.unwrap_or(0.0).abs())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then_with(|| {
+                                    b.price
+                                        .unwrap_or(0.0)
+                                        .partial_cmp(&a.price.unwrap_or(0.0))
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                }),
+                            2 => b
+                                .price
+                                .unwrap_or(0.0)
+                                .partial_cmp(&a.price.unwrap_or(0.0))
+                                .unwrap_or(std::cmp::Ordering::Equal),
+                            _ => std::cmp::Ordering::Equal,
+                        })
+                        .then_with(|| a.symbol.cmp(&b.symbol))
+                });
+
+                let tail_anchor = if min_anchored.is_finite() {
+                    (min_anchored * 0.70).max(2.0)
                 } else {
-                    let rank = *ranks.get(&it.symbol).unwrap_or(&0) as f64;
-                    it.value = 1.0 / (1.0 + rank).powf(1.15);
+                    40.0 * 0.70
+                };
+                let any_tail_live = tail.iter().any(|&idx| items[idx].change_pct.is_some());
+                let mut raw_weights = Vec::with_capacity(tail.len());
+                let mut tail_sum = 0.0_f64;
+                for (k, &idx) in tail.iter().enumerate() {
+                    let decay = (tail_anchor / (1.0 + (k as f64) * 0.16).powf(1.30)).max(0.05);
+                    let boost = if items[idx].change_pct.is_some() {
+                        1.35
+                    } else {
+                        1.0
+                    };
+                    let w = decay * boost;
+                    raw_weights.push(w);
+                    tail_sum += w;
+                }
+
+                let scale = if anchored_sum > 0.0 && tail_sum > 0.0 {
+                    let budget_ratio = if any_tail_live { 0.18 } else { 0.12 };
+                    let max_tail_budget = anchored_sum * budget_ratio;
+                    if tail_sum > max_tail_budget {
+                        max_tail_budget / tail_sum
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                for (idx, w) in tail.into_iter().zip(raw_weights) {
+                    items[idx].value = (w * scale).max(1e-4);
                 }
             }
         }
     }
 
     items.sort_by(|a, b| {
-        let cap_a = a.market_cap.unwrap_or(a.value);
-        let cap_b = b.market_cap.unwrap_or(b.value);
-        cap_b
-            .partial_cmp(&cap_a)
+        b.value
+            .partial_cmp(&a.value)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.symbol.cmp(&b.symbol))
     });
@@ -821,6 +1077,8 @@ pub fn compute_squarified_treemap_raw(
     fn layout_row(
         row: &[(FullHeatmapItem, f64)],
         rect: WorkRect,
+        bounds_w: f32,
+        bounds_h: f32,
         out: &mut Vec<FullTreemapNode>,
     ) -> WorkRect {
         if row.is_empty() {
@@ -840,12 +1098,16 @@ pub fn compute_squarified_treemap_raw(
                 } else {
                     area / thickness
                 };
+                let nx = (cur_x as f32).clamp(0.0, (bounds_w - 0.5).max(0.0));
+                let ny = (rect.y as f32).clamp(0.0, (bounds_h - 0.5).max(0.0));
+                let nw = (w as f32).clamp(0.5, (bounds_w - nx).max(0.5));
+                let nh = (thickness as f32).clamp(0.5, (bounds_h - ny).max(0.5));
                 out.push(FullTreemapNode {
                     item: item.clone(),
-                    x: cur_x as f32,
-                    y: rect.y as f32,
-                    width: (w as f32).max(1.0),
-                    height: (thickness as f32).max(1.0),
+                    x: nx,
+                    y: ny,
+                    width: nw,
+                    height: nh,
                 });
                 cur_x += w;
             }
@@ -864,12 +1126,16 @@ pub fn compute_squarified_treemap_raw(
                 } else {
                     area / thickness
                 };
+                let nx = (rect.x as f32).clamp(0.0, (bounds_w - 0.5).max(0.0));
+                let ny = (cur_y as f32).clamp(0.0, (bounds_h - 0.5).max(0.0));
+                let nw = (thickness as f32).clamp(0.5, (bounds_w - nx).max(0.5));
+                let nh = (h as f32).clamp(0.5, (bounds_h - ny).max(0.5));
                 out.push(FullTreemapNode {
                     item: item.clone(),
-                    x: rect.x as f32,
-                    y: cur_y as f32,
-                    width: (thickness as f32).max(1.0),
-                    height: (h as f32).max(1.0),
+                    x: nx,
+                    y: ny,
+                    width: nw,
+                    height: nh,
                 });
                 cur_y += h;
             }
@@ -903,14 +1169,14 @@ pub fn compute_squarified_treemap_raw(
             if next_worst <= cur_worst {
                 current_row = with_next;
             } else {
-                remaining = layout_row(&current_row, remaining, &mut nodes);
+                remaining = layout_row(&current_row, remaining, width, height, &mut nodes);
                 current_row = vec![entry];
             }
         }
     }
 
     if !current_row.is_empty() {
-        layout_row(&current_row, remaining, &mut nodes);
+        layout_row(&current_row, remaining, width, height, &mut nodes);
     }
 
     nodes
@@ -1030,40 +1296,56 @@ pub fn compute_spiral_treemap(
     nodes
 }
 
-pub fn compute_grouped_heatmap_layout(
+fn compute_treemap_by_key<F, L>(
     items: &[FullHeatmapItem],
     width: f32,
     height: f32,
     mode: HeatmapLayoutMode,
-) -> (Vec<MarketGroupRect>, Vec<FullTreemapNode>) {
+    group_exp: f64,
+    key_fn: F,
+    label_fn: L,
+) -> (Vec<MarketGroupRect>, Vec<FullTreemapNode>)
+where
+    F: Fn(&FullHeatmapItem) -> String,
+    L: Fn(&str) -> String,
+{
     if items.is_empty() || width <= 0.0 || height <= 0.0 {
         return (Vec::new(), Vec::new());
     }
 
-    let mut by_category: BTreeMap<String, Vec<FullHeatmapItem>> = BTreeMap::new();
+    if mode == HeatmapLayoutMode::Flat {
+        let nodes = compute_squarified_treemap_raw(items, width, height);
+        return (Vec::new(), nodes);
+    }
+
+    let mut by_key: BTreeMap<String, Vec<FullHeatmapItem>> = BTreeMap::new();
     for item in items {
-        by_category
-            .entry(item.category.clone())
+        by_key
+            .entry(key_fn(item))
             .or_default()
             .push(item.clone());
     }
 
-    let parent_items: Vec<FullHeatmapItem> = by_category
+    let parent_items: Vec<FullHeatmapItem> = by_key
         .iter()
-        .map(|(cat, list)| FullHeatmapItem {
-            symbol: cat.clone(),
-            name: group_label(cat).to_string(),
-            category: cat.clone(),
-            value: list
+        .map(|(k, list)| {
+            let sum = list
                 .iter()
                 .map(|it| it.value)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .sum::<f64>()
-                .max(1e-6),
-            price: None,
-            change_pct: None,
-            volume_24h: None,
-            market_cap: None,
+                .max(1e-6);
+            FullHeatmapItem {
+                symbol: k.clone(),
+                name: label_fn(k),
+                category: k.clone(),
+                subsector: k.clone(),
+                value: sum.powf(group_exp),
+                price: None,
+                change_pct: None,
+                volume_24h: None,
+                market_cap: None,
+            }
         })
         .collect();
 
@@ -1072,11 +1354,11 @@ pub fn compute_grouped_heatmap_layout(
     let mut nodes = Vec::with_capacity(items.len());
 
     for parent in parent_rects {
-        let Some(cat_items) = by_category.get(&parent.item.symbol) else {
+        let Some(cat_items) = by_key.get(&parent.item.symbol) else {
             continue;
         };
         let inset = 3.0_f32;
-        let header = if parent.height >= 62.0 {
+        let header = if parent.height >= 58.0 {
             24.0
         } else if parent.height >= 34.0 {
             16.0
@@ -1102,7 +1384,7 @@ pub fn compute_grouped_heatmap_layout(
 
         let inner_nodes = match mode {
             HeatmapLayoutMode::Spiral => compute_spiral_treemap(cat_items, inner_w, inner_h),
-            HeatmapLayoutMode::Squarified => {
+            HeatmapLayoutMode::Squarified | HeatmapLayoutMode::Flat => {
                 compute_squarified_treemap_raw(cat_items, inner_w, inner_h)
             }
         };
@@ -1116,57 +1398,84 @@ pub fn compute_grouped_heatmap_layout(
     (groups, nodes)
 }
 
-pub fn highcharts_tile_colors(change_pct: Option<f64>, theme: &OrcaTheme) -> (Color32, Color32) {
+pub fn compute_grouped_heatmap_layout(
+    items: &[FullHeatmapItem],
+    width: f32,
+    height: f32,
+    mode: HeatmapLayoutMode,
+) -> (Vec<MarketGroupRect>, Vec<FullTreemapNode>) {
+    compute_treemap_by_key(
+        items,
+        width,
+        height,
+        mode,
+        0.68,
+        |it| it.category.clone(),
+        |k| group_label(k).to_string(),
+    )
+}
+
+pub fn tradingview_tile_colors_for_scale(
+    change_pct: Option<f64>,
+    scale_pct: f64,
+    theme: &OrcaTheme,
+) -> (Color32, Color32) {
     let rgb = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
     let is_light = theme.resolved() == ResolvedTheme::Light;
-    let Some(p) = change_pct.filter(|v| v.is_finite()) else {
-        return if is_light {
-            (rgb(0xe5, 0xdf, 0xd4), rgb(0x29, 0x25, 0x24))
-        } else {
-            (rgb(0x2a, 0x2e, 0x39), rgb(0xd1, 0xd4, 0xdc))
-        };
-    };
-    if p == 0.0 {
-        return if is_light {
-            (rgb(0xe5, 0xdf, 0xd4), rgb(0x29, 0x25, 0x24))
-        } else {
-            (rgb(0x2a, 0x2e, 0x39), rgb(0xd1, 0xd4, 0xdc))
-        };
-    }
-    if p <= -3.5 {
-        (rgb(0x99, 0x00, 0x00), Color32::WHITE)
-    } else if p <= -2.5 {
-        (rgb(0xb3, 0x00, 0x00), Color32::WHITE)
-    } else if p <= -1.5 {
-        (rgb(0xd6, 0x16, 0x16), Color32::WHITE)
-    } else if p <= -0.5 {
-        (rgb(0xe5, 0x2b, 0x2b), Color32::WHITE)
-    } else if p < 0.0 {
-        (rgb(0x9b, 0x33, 0x33), Color32::WHITE)
-    } else if p < 0.5 {
-        (rgb(0x27, 0x6d, 0x42), Color32::WHITE)
-    } else if p < 1.5 {
-        (rgb(0x2a, 0x9e, 0x48), Color32::WHITE)
-    } else if p < 2.5 {
-        (rgb(0x23, 0x8b, 0x3c), Color32::WHITE)
+    let neutral = if is_light {
+        (rgb(0xc1, 0xc4, 0xcd), rgb(0x13, 0x17, 0x22))
     } else {
-        (rgb(0x29, 0xa3, 0x29), Color32::WHITE)
+        (rgb(0x36, 0x3a, 0x45), rgb(0xd1, 0xd4, 0xdc))
+    };
+    let Some(p) = change_pct.filter(|v| v.is_finite()) else {
+        return neutral;
+    };
+    let s = if scale_pct.is_finite() && scale_pct > 0.0 {
+        scale_pct
+    } else {
+        3.0
+    };
+    let ratio = p / s;
+    if ratio.abs() < 0.05 {
+        neutral
+    } else if ratio <= -1.0 {
+        (rgb(0x99, 0x1f, 0x29), Color32::WHITE)
+    } else if ratio <= -0.45 {
+        (rgb(0xd9, 0x2d, 0x3b), Color32::WHITE)
+    } else if ratio < 0.0 {
+        (rgb(0xc7, 0x4a, 0x53), Color32::WHITE)
+    } else if ratio < 0.45 {
+        (rgb(0x25, 0x85, 0x5a), Color32::WHITE)
+    } else if ratio < 1.0 {
+        (rgb(0x08, 0x7a, 0x53), Color32::WHITE)
+    } else {
+        (rgb(0x05, 0x5e, 0x38), Color32::WHITE)
     }
 }
 
-const LEGEND_STOPS: [(f64, Color32); 11] = [
-    (-4.0, Color32::from_rgb(0x99, 0x00, 0x00)),
-    (-3.0, Color32::from_rgb(0xb3, 0x00, 0x00)),
-    (-2.0, Color32::from_rgb(0xd6, 0x16, 0x16)),
-    (-1.0, Color32::from_rgb(0xe5, 0x2b, 0x2b)),
-    (-0.1, Color32::from_rgb(0x9b, 0x33, 0x33)),
-    (0.0, Color32::from_rgb(0x2a, 0x2e, 0x39)),
-    (0.1, Color32::from_rgb(0x27, 0x6d, 0x42)),
-    (1.0, Color32::from_rgb(0x2a, 0x9e, 0x48)),
-    (2.0, Color32::from_rgb(0x23, 0x8b, 0x3c)),
-    (3.0, Color32::from_rgb(0x29, 0xa3, 0x29)),
-    (4.0, Color32::from_rgb(0x29, 0xa3, 0x29)),
-];
+fn legend_stops_for_scale(scale: f64, is_light: bool) -> [(String, Color32); 7] {
+    let neutral = if is_light {
+        Color32::from_rgb(0xc1, 0xc4, 0xcd)
+    } else {
+        Color32::from_rgb(0x36, 0x3a, 0x45)
+    };
+    let fmt = |v: f64| {
+        if (v - v.round()).abs() < 0.05 {
+            format!("{v:+.0}%")
+        } else {
+            format!("{v:+.1}%")
+        }
+    };
+    [
+        (fmt(-scale), Color32::from_rgb(0x99, 0x1f, 0x29)),
+        (fmt(-scale * 0.66), Color32::from_rgb(0xd9, 0x2d, 0x3b)),
+        (fmt(-scale * 0.33), Color32::from_rgb(0xc7, 0x4a, 0x53)),
+        ("0%".to_string(), neutral),
+        (fmt(scale * 0.33), Color32::from_rgb(0x25, 0x85, 0x5a)),
+        (fmt(scale * 0.66), Color32::from_rgb(0x08, 0x7a, 0x53)),
+        (fmt(scale), Color32::from_rgb(0x05, 0x5e, 0x38)),
+    ]
+}
 
 fn format_tile_price(price: f64, category: &str) -> String {
     if category == "stocks_idx" {
@@ -1193,22 +1502,16 @@ fn format_compact_cap(val: f64) -> String {
 }
 
 fn heat_pill_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
-    let (fg, bg, border) = if active {
-        (theme.on_accent(), theme.accent(), theme.accent())
+    let (fg, bg) = if active {
+        (theme.primary_btn_fg(), theme.primary_btn_bg())
     } else {
-        (theme.text_2(), theme.bar(), theme.line())
+        (theme.text_2(), theme.bar())
     };
-    Button::new(
-        RichText::new(label)
-            .size(10.0)
-            .monospace()
-            .strong()
-            .color(fg),
-    )
-    .fill(bg)
-    .stroke(Stroke::new(1.0, border))
-    .corner_radius(CornerRadius::same(2))
-    .min_size(vec2(30.0, 20.0))
+    Button::new(RichText::new(label).size(11.0).strong().color(fg))
+        .fill(bg)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(32.0, 26.0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1244,16 +1547,12 @@ pub fn render_heatmap_view(
         }
     }
 
-    // Row 1: Top Toolbar
-    let bar_h = 30.0;
+    // Row 1: TradingView-style Header
+    let bar_h = 38.0;
     let bar_w = ui.available_width().max(1.0);
     let (bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, bar_h), Sense::hover());
     ui.painter()
-        .rect_filled(bar_rect, CornerRadius::ZERO, theme.bar());
-    ui.painter().line_segment(
-        [bar_rect.left_bottom(), bar_rect.right_bottom()],
-        Stroke::new(1.0, theme.line()),
-    );
+        .rect_filled(bar_rect, CornerRadius::ZERO, theme.panel());
 
     let mut bar_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1262,46 +1561,78 @@ pub fn render_heatmap_view(
             .layout(Layout::left_to_right(Align::Center)),
     );
     bar_ui.set_clip_rect(bar_rect.intersect(ui.clip_rect()));
-    bar_ui.spacing_mut().item_spacing.x = 8.0;
-    bar_ui.add_space(6.0);
-    render_code_badge(&mut bar_ui, theme, "HEAT", 22.0, theme.accent());
+    bar_ui.spacing_mut().item_spacing.x = 10.0;
+    bar_ui.add_space(12.0);
     bar_ui.label(
         RichText::new("MARKET HEATMAP")
-            .size(11.5)
+            .size(15.5)
             .strong()
-            .monospace()
             .color(theme.text()),
     );
-    bar_ui.label(
-        RichText::new(format!("▲ {advancing}"))
-            .size(10.0)
-            .strong()
-            .monospace()
-            .color(theme.up()),
-    );
-    bar_ui.label(
-        RichText::new(format!("▼ {declining}"))
-            .size(10.0)
-            .strong()
-            .monospace()
-            .color(theme.down()),
-    );
-    bar_ui.label(
-        RichText::new(format!("N/A {unavailable}"))
-            .size(10.0)
-            .monospace()
-            .color(theme.muted()),
-    );
+    Frame::NONE
+        .fill(theme.bar())
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(&mut bar_ui, |ui| {
+            ui.label(
+                RichText::new(format!("{} pairs", items.len()))
+                    .size(10.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+        });
+    if bar_w >= 860.0 {
+        bar_ui.label(
+            RichText::new(format!("▲ {advancing}"))
+                .size(10.5)
+                .strong()
+                .monospace()
+                .color(theme.up()),
+        );
+        bar_ui.label(
+            RichText::new(format!("▼ {declining}"))
+                .size(10.5)
+                .strong()
+                .monospace()
+                .color(theme.down()),
+        );
+        if unavailable > 0 {
+            bar_ui.label(
+                RichText::new(format!("N/A {unavailable}"))
+                    .size(10.0)
+                    .monospace()
+                    .color(theme.muted()),
+            );
+        }
+    }
 
     bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add_space(8.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+
+        let screener_btn = Button::new(
+            RichText::new("Open in Screener")
+                .size(11.0)
+                .strong()
+                .color(theme.text()),
+        )
+        .fill(theme.bar())
+        .stroke(Stroke::new(1.0, theme.line()))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(0.0, 26.0));
+        if ui
+            .add(screener_btn)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            actions.push(HeatmapViewAction::OpenScreener);
+        }
 
         Frame::NONE
-            .fill(theme.bg())
+            .fill(theme.bar())
             .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2))
-            .inner_margin(Margin::symmetric(5, 2))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(8, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -1310,13 +1641,13 @@ pub fn render_heatmap_view(
                             .add(
                                 Button::new(
                                     RichText::new("×")
-                                        .size(10.5)
-                                        .monospace()
+                                        .size(11.5)
                                         .color(theme.muted()),
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                     {
                         state.search.clear();
@@ -1324,128 +1655,211 @@ pub fn render_heatmap_view(
                     ui.add(
                         TextEdit::singleline(&mut state.search)
                             .frame(Frame::NONE)
-                            .desired_width(115.0)
-                            .hint_text("Search symbol…")
-                            .font(FontId::monospace(10.0)),
+                            .desired_width(140.0)
+                            .hint_text("Search pair…")
+                            .font(FontId::proportional(11.5)),
                     );
                 });
             });
-
-        egui::ComboBox::from_id_salt("f3_heatmap_sizing_combo")
-            .selected_text(RichText::new(state.sizing.label()).size(10.0).monospace())
-            .width(98.0)
-            .show_ui(ui, |ui| {
-                for opt in HeatmapSizingMetric::ALL {
-                    ui.selectable_value(&mut state.sizing, opt, opt.label());
-                }
-            });
-
-        egui::ComboBox::from_id_salt("f3_heatmap_layout_combo")
-            .selected_text(RichText::new(state.layout.label()).size(10.0).monospace())
-            .width(116.0)
-            .show_ui(ui, |ui| {
-                for opt in HeatmapLayoutMode::ALL {
-                    ui.selectable_value(&mut state.layout, opt, opt.label());
-                }
-            });
     });
 
-    // Row 2: Filter Pills & Color Legend Strip
+    // Row 2: Clean Filter Controls Bar
     Frame::NONE
-        .fill(theme.bar_2())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .inner_margin(Margin::symmetric(10, 5))
+        .fill(theme.panel())
+        .stroke(Stroke::NONE)
+        .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
             let strip_w = ui.available_width().max(1.0);
             ui.set_width(strip_w);
             ui.set_max_width(strip_w);
-            ui.spacing_mut().item_spacing.y = 4.0;
-
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
-                for filter in HeatmapMarketFilter::ALL {
-                    let active = state.filter == filter;
-                    if ui.add(heat_pill_btn(theme, filter.label(), active)).clicked() {
-                        state.filter = filter;
-                        state.focused_group = None;
-                        state.zoom = 1.0;
-                        state.pan = Vec2::ZERO;
-                    }
-                }
-                if let Some(focused) = state.focused_group.clone() {
-                    let lbl = format!("All markets / {} ×", group_label(&focused));
-                    if ui.add(heat_pill_btn(theme, &lbl, true)).clicked() {
-                        state.focused_group = None;
-                        state.zoom = 1.0;
-                        state.pan = Vec2::ZERO;
-                    }
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-                ui.label(
-                    RichText::new("24h Change:")
-                        .size(9.5)
-                        .monospace()
-                        .color(theme.muted()),
-                );
-                let is_light = theme.resolved() == ResolvedTheme::Light;
-                for (val, col) in LEGEND_STOPS {
-                    let bg = if val == 0.0 && is_light {
-                        Color32::from_rgb(0xe5, 0xdf, 0xd4)
-                    } else {
-                        col
-                    };
-                    let fg = if val == 0.0 {
-                        if is_light {
-                            Color32::from_rgb(0x29, 0x25, 0x24)
-                        } else {
-                            Color32::from_rgb(0xd1, 0xd4, 0xdc)
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                if strip_w >= 1120.0 {
+                    for filter in HeatmapMarketFilter::ALL {
+                        let active = state.filter == filter && state.focused_group.is_none();
+                        if ui
+                            .add(heat_pill_btn(theme, filter.label(), active))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            state.filter = filter;
+                            state.focused_group = None;
+                            state.focused_subsector = None;
+                            state.zoom = 1.0;
+                            state.pan = Vec2::ZERO;
                         }
-                    } else {
-                        Color32::WHITE
-                    };
-                    let txt = if val > 0.0 {
-                        format!("+{val}%")
-                    } else {
-                        format!("{val}%")
-                    };
-                    Frame::NONE
-                        .fill(bg)
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(txt).size(9.0).strong().monospace().color(fg));
+                    }
+                } else {
+                    let prev_filter = state.filter;
+                    egui::ComboBox::from_id_salt("f3_heatmap_universe_combo")
+                        .selected_text(RichText::new(state.filter.label()).size(11.0).strong())
+                        .width(126.0)
+                        .show_ui(ui, |ui| {
+                            for filter in HeatmapMarketFilter::ALL {
+                                ui.selectable_value(&mut state.filter, filter, filter.label());
+                            }
                         });
+                    if state.filter != prev_filter {
+                        state.focused_group = None;
+                        state.focused_subsector = None;
+                        state.zoom = 1.0;
+                        state.pan = Vec2::ZERO;
+                    }
                 }
-                let (na_bg, na_fg) = highcharts_tile_colors(None, theme);
-                Frame::NONE
-                    .fill(na_bg)
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("N/A").size(9.0).monospace().color(na_fg));
+
+                ui.add_space(6.0);
+                egui::ComboBox::from_id_salt("f3_heatmap_sizing_combo")
+                    .selected_text(RichText::new(state.sizing.label()).size(11.0))
+                    .width(128.0)
+                    .show_ui(ui, |ui| {
+                        for opt in HeatmapSizingMetric::ALL {
+                            ui.selectable_value(&mut state.sizing, opt, opt.label());
+                        }
                     });
+
+                egui::ComboBox::from_id_salt("f3_heatmap_scale_combo")
+                    .selected_text(
+                        RichText::new(format!("Change ±{:.1}%", state.scale_pct)).size(11.0),
+                    )
+                    .width(114.0)
+                    .show_ui(ui, |ui| {
+                        for scale in SCALE_OPTIONS {
+                            ui.selectable_value(
+                                &mut state.scale_pct,
+                                scale,
+                                format!("Change 24h ±{scale:.1}%"),
+                            );
+                        }
+                    });
+
+                egui::ComboBox::from_id_salt("f3_heatmap_layout_combo")
+                    .selected_text(RichText::new(state.layout.label()).size(11.0))
+                    .width(126.0)
+                    .show_ui(ui, |ui| {
+                        for opt in HeatmapLayoutMode::ALL {
+                            ui.selectable_value(&mut state.layout, opt, opt.label());
+                        }
+                    });
+
+                if ui
+                    .add(heat_pill_btn(theme, "Live % only", state.live_only))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Hide pairs without live 24h change yet")
+                    .clicked()
+                {
+                    state.live_only = !state.live_only;
+                    state.zoom = 1.0;
+                    state.pan = Vec2::ZERO;
+                }
             });
         });
 
-    ui.add_space(4.0);
+    let sep_r = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(
+        Rect::from_min_size(sep_r.min, vec2(sep_r.width(), 1.0)),
+        CornerRadius::ZERO,
+        theme.line(),
+    );
 
-    // Row 3: Treemap Canvas
+    // Optional interactive Breadcrumb Bar when drilled into a sector or sub-sector
+    let drilled = state.focused_group.is_some()
+        || state.focused_subsector.is_some()
+        || !matches!(state.filter, HeatmapMarketFilter::All | HeatmapMarketFilter::Watchlist);
+    if drilled {
+        Frame::NONE
+            .fill(theme.panel())
+            .inner_margin(Margin::symmetric(12, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let all_btn = Button::new(
+                        RichText::new("‹ All")
+                            .size(11.5)
+                            .strong()
+                            .color(theme.s1()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                    if ui
+                        .add(all_btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        state.filter = HeatmapMarketFilter::All;
+                        state.focused_group = None;
+                        state.focused_subsector = None;
+                        state.zoom = 1.0;
+                        state.pan = Vec2::ZERO;
+                    }
+
+                    let group_txt = state
+                        .focused_group
+                        .as_deref()
+                        .map(group_label)
+                        .unwrap_or_else(|| state.filter.label());
+                    ui.label(RichText::new("•").size(11.0).color(theme.muted()));
+                    if let Some(sub) = state.focused_subsector.clone() {
+                        let grp_btn = Button::new(
+                            RichText::new(group_txt)
+                                .size(11.5)
+                                .strong()
+                                .color(theme.s1()),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6));
+                        if ui
+                            .add(grp_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            state.focused_subsector = None;
+                            state.zoom = 1.0;
+                            state.pan = Vec2::ZERO;
+                        }
+                        ui.label(RichText::new("•").size(11.0).color(theme.muted()));
+                        ui.label(
+                            RichText::new(sub)
+                                .size(11.5)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(group_txt)
+                                .size(11.5)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} instruments", items.len()))
+                                .size(10.5)
+                                .color(theme.muted()),
+                        );
+                    });
+                });
+            });
+    }
+
+    // Row 3: Treemap Canvas (reserve 30px at bottom for TradingView color scale bar)
+    let legend_h = 30.0_f32;
     let canvas_w = ui.available_width().floor().max(240.0);
-    let canvas_h = ui.available_height().floor().max(220.0);
+    let canvas_h = (ui.available_height() - legend_h).floor().max(200.0);
     let (canvas_rect, response) =
         ui.allocate_exact_size(vec2(canvas_w, canvas_h), Sense::click_and_drag());
     ui.painter()
-        .rect_filled(canvas_rect, CornerRadius::ZERO, theme.bg());
+        .rect_filled(canvas_rect, CornerRadius::ZERO, theme.panel());
 
     if items.is_empty() {
         ui.painter().text(
             canvas_rect.center(),
             Align2::CENTER_CENTER,
-            "No instruments match the active market filter or search query.",
-            FontId::monospace(11.5),
+            "No pairs match the current market filter or search query.",
+            FontId::proportional(13.0),
             theme.muted(),
         );
         return actions;
@@ -1453,10 +1867,10 @@ pub fn render_heatmap_view(
 
     let zoom_rect = Rect::from_min_size(
         Pos2::new(
-            (canvas_rect.right() - 44.0).max(canvas_rect.left() + 4.0),
+            (canvas_rect.right() - 48.0).max(canvas_rect.left() + 4.0),
             (canvas_rect.bottom() - 122.0).max(canvas_rect.top() + 4.0),
         ),
-        vec2(34.0, 110.0),
+        vec2(38.0, 110.0),
     );
     let pointer_pos = response.hover_pos();
     let over_zoom = pointer_pos.is_some_and(|p| zoom_rect.contains(p));
@@ -1464,7 +1878,7 @@ pub fn render_heatmap_view(
     if response.hovered() && !over_zoom {
         let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll_y.abs() > 0.1 {
-            state.zoom = (state.zoom * (1.0 + scroll_y * 0.002)).clamp(0.5, 3.0);
+            state.zoom = (state.zoom * (1.0 + scroll_y * 0.002)).clamp(0.5, 4.0);
         }
         crate::shell::consume_scroll_if_hovered(ui, canvas_rect);
     }
@@ -1480,7 +1894,36 @@ pub fn render_heatmap_view(
         state.pan.y = state.pan.y.clamp(-max_pan_y, 0.0);
     }
 
-    let (groups, nodes) = compute_grouped_heatmap_layout(&items, canvas_w, canvas_h, state.layout);
+    // Multi-level TradingView grouping:
+    // - Top-level All Markets -> group by category (US equities, Crypto, Indonesia equities, ...)
+    // - Inside a single category/filter -> group by subsector (Electronic technology, Finance, ...)
+    // - Inside a subsector -> fill 100% of canvas with individual pairs
+    let drill_to_subsectors = state.focused_subsector.is_none()
+        && (state.focused_group.is_some()
+            || !matches!(state.filter, HeatmapMarketFilter::All | HeatmapMarketFilter::Watchlist));
+    let (groups, nodes) = if state.focused_subsector.is_some() {
+        compute_treemap_by_key(
+            &items,
+            canvas_w,
+            canvas_h,
+            HeatmapLayoutMode::Flat,
+            0.88,
+            |it| it.subsector.clone(),
+            |k| k.to_string(),
+        )
+    } else if drill_to_subsectors {
+        compute_treemap_by_key(
+            &items,
+            canvas_w,
+            canvas_h,
+            state.layout,
+            0.88,
+            |it| it.subsector.clone(),
+            |k| k.to_string(),
+        )
+    } else {
+        compute_grouped_heatmap_layout(&items, canvas_w, canvas_h, state.layout)
+    };
     let painter = ui.painter_at(canvas_rect);
 
     let transform_rect = |x: f32, y: f32, w: f32, h: f32| -> Rect {
@@ -1490,7 +1933,7 @@ pub fn render_heatmap_view(
         )
     };
 
-    // Draw group boundaries and reserve clickable group header rects
+    // Draw group boundaries and clickable TradingView-style sector headers (`Sector ›`)
     let mut clicked_group: Option<String> = None;
     let mut header_hit_rects: Vec<Rect> = Vec::new();
     let clicked = response.clicked() && !over_zoom;
@@ -1503,44 +1946,39 @@ pub fn render_heatmap_view(
         let clipped_group = grect.intersect(canvas_rect);
         let gp = painter.with_clip_rect(clipped_group);
         gp.rect_filled(grect, CornerRadius::ZERO, theme.panel());
-        gp.rect_stroke(
-            grect,
-            CornerRadius::ZERO,
-            Stroke::new(1.5, theme.line()),
-            egui::StrokeKind::Inside,
-        );
 
-        let raw_hdr_h = if group.height >= 62.0 {
+        let raw_hdr_h = if group.height >= 58.0 {
             24.0
         } else if group.height >= 34.0 {
             16.0
         } else {
             0.0
         };
-        if raw_hdr_h > 0.0 && grect.width() >= 72.0 {
-            let hdr_h = (raw_hdr_h * state.zoom).clamp(14.0, 28.0);
+        if raw_hdr_h > 0.0 && grect.width() >= 64.0 {
+            let hdr_h = (raw_hdr_h * state.zoom).clamp(16.0, 28.0);
             let hdr_rect = Rect::from_min_size(
                 Pos2::new(grect.left() + 3.0, grect.top() + 2.0),
                 vec2((grect.width() - 6.0).max(1.0), hdr_h),
             )
             .intersect(canvas_rect);
-            if hdr_rect.width() > 20.0 && hdr_rect.height() > 10.0 {
+            if hdr_rect.width() > 24.0 && hdr_rect.height() > 12.0 {
                 let hdr_hovered =
                     !over_zoom && pointer_pos.is_some_and(|p| hdr_rect.contains(p));
                 if hdr_hovered {
-                    painter.rect_filled(hdr_rect, CornerRadius::same(2), theme.bar());
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    painter.rect_filled(hdr_rect, CornerRadius::same(6), theme.sel());
                     if clicked {
                         clicked_group = Some(group.category.clone());
                     }
                 }
-                let lbl = format!("{} ({})", group.label, group.count);
+                let lbl = format!("{}  ›", group.label);
                 painter.with_clip_rect(hdr_rect).text(
-                    Pos2::new(hdr_rect.left() + 4.0, hdr_rect.center().y),
+                    Pos2::new(hdr_rect.left() + 6.0, hdr_rect.center().y),
                     Align2::LEFT_CENTER,
                     lbl,
-                    FontId::monospace((10.5 * state.zoom).clamp(9.0, 12.5)),
+                    FontId::proportional((11.0 * state.zoom).clamp(9.5, 13.0)),
                     if hdr_hovered {
-                        theme.accent()
+                        theme.s1()
                     } else {
                         theme.text()
                     },
@@ -1550,10 +1988,11 @@ pub fn render_heatmap_view(
         }
     }
 
-    let over_group_header = pointer_pos.is_some_and(|p| header_hit_rects.iter().any(|r| r.contains(p)));
+    let over_group_header =
+        pointer_pos.is_some_and(|p| header_hit_rects.iter().any(|r| r.contains(p)));
     let mut hovered_node: Option<FullHeatmapItem> = None;
     let mut visible_logo_symbols: Vec<String> = Vec::new();
-    let mut stale_daily_symbols: Vec<String> = Vec::new();
+    let mut stale_daily_candidates: Vec<(f32, String)> = Vec::new();
 
     for node in &nodes {
         let raw_rect = transform_rect(node.x, node.y, node.width, node.height);
@@ -1561,11 +2000,11 @@ pub fn render_heatmap_view(
             continue;
         }
         let tile_rect = raw_rect.intersect(canvas_rect);
-        if tile_rect.width() <= 1.0 || tile_rect.height() <= 1.0 {
+        if tile_rect.width() <= 0.5 || tile_rect.height() <= 0.5 {
             continue;
         }
 
-        if stale_daily_symbols.len() < 60 {
+        if node.item.change_pct.is_none() {
             let needs_daily = match find_daily_entry(daily_cache, &node.item.symbol) {
                 None => true,
                 Some(entry) => {
@@ -1578,20 +2017,25 @@ pub fn render_heatmap_view(
                 }
             };
             if needs_daily {
-                stale_daily_symbols.push(node.item.symbol.clone());
+                let area = node.width * node.height;
+                stale_daily_candidates.push((area, node.item.symbol.clone()));
             }
         }
 
         let is_hovered = !over_zoom
             && !over_group_header
             && pointer_pos.is_some_and(|p| tile_rect.contains(p));
+        if is_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         let is_selected = node.item.symbol.eq_ignore_ascii_case(active_symbol);
-        let (base_bg, fg) = highcharts_tile_colors(node.item.change_pct, theme);
+        let (base_bg, fg) =
+            tradingview_tile_colors_for_scale(node.item.change_pct, state.scale_pct, theme);
         let bg = if is_hovered {
             Color32::from_rgb(
-                base_bg.r().saturating_add(24),
-                base_bg.g().saturating_add(24),
-                base_bg.b().saturating_add(24),
+                base_bg.r().saturating_add(20),
+                base_bg.g().saturating_add(20),
+                base_bg.b().saturating_add(20),
             )
         } else {
             base_bg
@@ -1602,128 +2046,150 @@ pub fn render_heatmap_view(
         tp.rect_stroke(
             tile_rect,
             CornerRadius::ZERO,
-            Stroke::new(
-                if is_hovered || is_selected { 2.0 } else { 1.0 },
-                if is_hovered || is_selected {
-                    theme.accent()
-                } else {
-                    theme.bg()
-                },
-            ),
+            Stroke::new(1.0, theme.panel()),
             egui::StrokeKind::Inside,
         );
+        if is_hovered || is_selected {
+            let hl_col = if theme.resolved() == ResolvedTheme::Light {
+                theme.text()
+            } else {
+                Color32::WHITE
+            };
+            tp.rect_stroke(
+                tile_rect.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(2.0, hl_col),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let min_dim = tile_rect.width().min(tile_rect.height());
         let disp_sym = if tile_rect.width() < 56.0 {
             node.item
                 .symbol
                 .strip_suffix("USDT")
+                .or_else(|| node.item.symbol.strip_suffix("_PERP"))
                 .unwrap_or(&node.item.symbol)
         } else {
             node.item.symbol.as_str()
         };
+        let cx = tile_rect.center().x;
 
-        if min_dim >= 36.0 {
-            let show_logo = min_dim >= 46.0;
-            let logo_sz = if min_dim >= 52.0 {
-                (min_dim * 0.28).floor().clamp(16.0, 34.0)
-            } else {
-                (min_dim - 18.0).clamp(14.0, 20.0)
-            };
-            if show_logo {
-                visible_logo_symbols.push(node.item.symbol.clone());
-            }
-
-            let sym_sz = (min_dim / 6.5).clamp(9.0, 14.0);
-            let sub_sz = (sym_sz * 0.85).clamp(8.0, 11.5);
-            let show_price = min_dim >= 56.0 && node.item.price.is_some();
-            let gap = 2.0_f32;
-            let total_h = (if show_logo { logo_sz + gap } else { 0.0 })
-                + sym_sz * 1.15
-                + (if show_price { sub_sz * 1.1 + gap } else { 0.0 })
-                + sub_sz * 1.1
-                + gap;
-
-            let mut cur_y = tile_rect.center().y - total_h * 0.5;
-            let cx = tile_rect.center().x;
-
-            if show_logo {
-                let logo_cy = cur_y + logo_sz * 0.5;
-                let r = logo_sz * 0.5;
-                tp.circle_filled(Pos2::new(cx, logo_cy + 1.0), r, Color32::from_black_alpha(70));
-                if let Some(tex) = logos.texture_for(&node.item.symbol) {
-                    let logo_rect = Rect::from_center_size(Pos2::new(cx, logo_cy), vec2(logo_sz, logo_sz));
-                    tp.image(
-                        tex.id(),
-                        logo_rect,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                    tp.circle_stroke(
-                        Pos2::new(cx, logo_cy),
-                        r,
-                        Stroke::new(0.8, Color32::from_white_alpha(55)),
-                    );
-                } else {
-                    let (badge_bg, initials) = fallback_logo_badge(&node.item.symbol);
-                    tp.circle_filled(Pos2::new(cx, logo_cy), r, badge_bg);
-                    tp.circle_stroke(
-                        Pos2::new(cx, logo_cy),
-                        r,
-                        Stroke::new(0.8, Color32::from_white_alpha(95)),
-                    );
-                    tp.text(
-                        Pos2::new(cx, logo_cy),
-                        Align2::CENTER_CENTER,
-                        initials,
-                        FontId::proportional((logo_sz * 0.45).max(7.5)),
-                        Color32::WHITE,
-                    );
+        let mut paint_logo = |tp: &egui::Painter, cy: f32, logo_sz: f32, syms: &mut Vec<String>| {
+            let r = logo_sz * 0.5;
+            let logo_rect = Rect::from_center_size(Pos2::new(cx, cy), vec2(logo_sz, logo_sz));
+            let uri = crate::views::monitor::logos::symbol_logo_uri(&node.item.symbol);
+            match ui.ctx().try_load_texture(
+                &uri,
+                egui::TextureOptions::LINEAR,
+                egui::SizeHint::default(),
+            ) {
+                Ok(egui::load::TexturePoll::Ready { texture }) => {
+                    egui::Image::from_texture(texture)
+                        .fit_to_exact_size(vec2(logo_sz, logo_sz))
+                        .corner_radius(CornerRadius::same((r.round() as u8).max(4)))
+                        .paint_at(ui, logo_rect);
                 }
-                cur_y += logo_sz + gap;
+                _ => {
+                    if let Some(tex) = logos.texture_for(&node.item.symbol) {
+                        tp.image(
+                            tex.id(),
+                            logo_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        tp.circle_stroke(
+                            Pos2::new(cx, cy),
+                            r,
+                            Stroke::new(0.8, Color32::from_white_alpha(65)),
+                        );
+                    } else {
+                        syms.push(node.item.symbol.clone());
+                        let (badge_bg, initials) = fallback_logo_badge(&node.item.symbol);
+                        tp.circle_filled(Pos2::new(cx, cy), r, badge_bg);
+                        tp.text(
+                            Pos2::new(cx, cy),
+                            Align2::CENTER_CENTER,
+                            initials,
+                            FontId::proportional((logo_sz * 0.40).max(7.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                }
             }
+        };
 
+        let chg_txt = match node.item.change_pct.filter(|c| c.is_finite()) {
+            Some(c) => format!("{c:+.2}%"),
+            None => "—".to_string(),
+        };
+
+        if min_dim >= 92.0 {
+            let logo_sz = (min_dim * 0.28).floor().clamp(40.0, 62.0);
+            let sym_sz = (min_dim / 8.8).clamp(14.5, 20.0);
+            let pct_sz = (sym_sz * 0.85).clamp(12.5, 16.5);
+            let total_h = logo_sz + 8.0 + sym_sz * 1.15 + 4.0 + pct_sz * 1.15;
+            let mut cur_y = tile_rect.center().y - total_h * 0.5;
+            paint_logo(&tp, cur_y + logo_sz * 0.5, logo_sz, &mut visible_logo_symbols);
+            cur_y += logo_sz + 8.0;
             tp.text(
-                Pos2::new(cx, cur_y + sym_sz * 0.55),
+                Pos2::new(cx, cur_y + sym_sz * 0.5),
                 Align2::CENTER_CENTER,
                 disp_sym,
-                FontId::monospace(sym_sz),
+                FontId::proportional(sym_sz),
                 fg,
             );
-            cur_y += sym_sz * 1.15 + gap;
-
-            if show_price {
-                if let Some(price) = node.item.price {
-                    tp.text(
-                        Pos2::new(cx, cur_y + sub_sz * 0.55),
-                        Align2::CENTER_CENTER,
-                        format_tile_price(price, &node.item.category),
-                        FontId::monospace(sub_sz),
-                        fg,
-                    );
-                    cur_y += sub_sz * 1.1 + gap;
-                }
-            }
-
-            let chg_txt = match node.item.change_pct.filter(|c| c.is_finite()) {
-                Some(c) => format!("{c:+.2}%"),
-                None => "N/A".to_string(),
-            };
+            cur_y += sym_sz * 1.15 + 4.0;
             tp.text(
-                Pos2::new(cx, cur_y + sub_sz * 0.55),
+                Pos2::new(cx, cur_y + pct_sz * 0.5),
                 Align2::CENTER_CENTER,
                 chg_txt,
-                FontId::monospace(sub_sz),
+                FontId::monospace(pct_sz),
                 fg,
             );
-        } else if tile_rect.width() >= 20.0 && tile_rect.height() >= 14.0 {
+        } else if min_dim >= 54.0 {
+            let logo_sz = (min_dim * 0.34).floor().clamp(22.0, 34.0);
+            let sym_sz = (min_dim / 6.2).clamp(10.5, 13.0);
+            let pct_sz = (sym_sz * 0.88).clamp(9.5, 11.5);
+            let total_h = logo_sz + 3.0 + sym_sz * 1.1 + 2.0 + pct_sz * 1.1;
+            let mut cur_y = tile_rect.center().y - total_h * 0.5;
+            paint_logo(&tp, cur_y + logo_sz * 0.5, logo_sz, &mut visible_logo_symbols);
+            cur_y += logo_sz + 3.0;
             tp.text(
-                tile_rect.center(),
+                Pos2::new(cx, cur_y + sym_sz * 0.5),
                 Align2::CENTER_CENTER,
                 disp_sym,
-                FontId::monospace(8.5),
+                FontId::proportional(sym_sz),
                 fg,
             );
+            cur_y += sym_sz * 1.1 + 2.0;
+            tp.text(
+                Pos2::new(cx, cur_y + pct_sz * 0.5),
+                Align2::CENTER_CENTER,
+                chg_txt,
+                FontId::monospace(pct_sz),
+                fg,
+            );
+        } else if min_dim >= 34.0 {
+            let logo_sz = (min_dim * 0.42).floor().clamp(16.0, 22.0);
+            let total_h = logo_sz + 2.0 + 10.0;
+            let cur_y = tile_rect.center().y - total_h * 0.5;
+            paint_logo(&tp, cur_y + logo_sz * 0.5, logo_sz, &mut visible_logo_symbols);
+            let sub_txt = if node.item.change_pct.is_some() {
+                chg_txt.as_str()
+            } else {
+                disp_sym
+            };
+            tp.text(
+                Pos2::new(cx, cur_y + logo_sz + 6.5),
+                Align2::CENTER_CENTER,
+                sub_txt,
+                FontId::monospace(9.2),
+                fg,
+            );
+        } else if min_dim >= 18.0 {
+            let logo_sz = (min_dim - 4.0).clamp(13.0, 18.0);
+            paint_logo(&tp, tile_rect.center().y, logo_sz, &mut visible_logo_symbols);
         }
 
         if is_hovered {
@@ -1735,7 +2201,12 @@ pub fn render_heatmap_view(
     }
 
     if let Some(cat) = clicked_group {
-        state.focused_group = Some(cat);
+        if drill_to_subsectors {
+            state.focused_subsector = Some(cat);
+        } else {
+            state.focused_group = Some(cat);
+            state.focused_subsector = None;
+        }
         state.zoom = 1.0;
         state.pan = Vec2::ZERO;
     }
@@ -1744,46 +2215,67 @@ pub fn render_heatmap_view(
     if !missing_logos.is_empty() {
         actions.push(HeatmapViewAction::FetchSymbolLogos(missing_logos));
     }
-    if !stale_daily_symbols.is_empty() {
+    if !stale_daily_candidates.is_empty() {
+        stale_daily_candidates.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        let stale_daily_symbols: Vec<String> = stale_daily_candidates
+            .into_iter()
+            .take(160)
+            .map(|(_, sym)| sym)
+            .collect();
         actions.push(HeatmapViewAction::EnqueueDailyChanges(stale_daily_symbols));
     }
 
     if let Some(item) = hovered_node {
         response.on_hover_ui_at_pointer(|ui| {
-            ui.set_max_width(240.0);
+            ui.set_max_width(250.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(
                 RichText::new(format!("{} · {}", item.symbol, item.name))
-                    .size(11.0)
+                    .size(12.0)
                     .strong()
                     .color(theme.text()),
             );
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    group_label(&item.category),
+                    item.subsector
+                ))
+                .size(10.0)
+                .color(theme.muted()),
+            );
             ui.separator();
-            if let Some(p) = item.price {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Price:").size(10.0).color(theme.muted()));
-                    ui.label(
-                        RichText::new(format_tile_price(p, &item.category))
-                            .size(10.5)
-                            .strong()
-                            .monospace()
-                            .color(theme.text()),
-                    );
-                });
-            }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("24h Change:").size(10.0).color(theme.muted()));
+                ui.label(RichText::new("Price").size(10.5).color(theme.muted()));
+                ui.label(
+                    RichText::new(
+                        item.price
+                            .map(|p| format_tile_price(p, &item.category))
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .size(11.0)
+                    .strong()
+                    .monospace()
+                    .color(theme.text()),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("24h Change").size(10.5).color(theme.muted()));
                 let (txt, col) = match item.change_pct.filter(|c| c.is_finite()) {
                     Some(c) if c > 0.0 => (format!("{c:+.2}%"), theme.up()),
                     Some(c) if c < 0.0 => (format!("{c:+.2}%"), theme.down()),
                     Some(c) => (format!("{c:+.2}%"), theme.text_2()),
                     None => ("N/A".to_string(), theme.muted()),
                 };
-                ui.label(RichText::new(txt).size(10.5).strong().monospace().color(col));
+                ui.label(RichText::new(txt).size(11.0).strong().monospace().color(col));
             });
             if let Some(cap) = item.market_cap {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Market Cap:").size(10.0).color(theme.muted()));
+                    ui.label(RichText::new("Market Cap").size(10.5).color(theme.muted()));
                     let unit = if item.category == "stocks_idx" {
                         "T IDR"
                     } else {
@@ -1791,7 +2283,7 @@ pub fn render_heatmap_view(
                     };
                     ui.label(
                         RichText::new(format!("{cap:.1}{unit}"))
-                            .size(10.0)
+                            .size(10.5)
                             .monospace()
                             .color(theme.text_2()),
                     );
@@ -1799,25 +2291,25 @@ pub fn render_heatmap_view(
             }
             if let Some(vol) = item.volume_24h {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Volume 24h:").size(10.0).color(theme.muted()));
+                    ui.label(RichText::new("Volume 24h").size(10.5).color(theme.muted()));
                     ui.label(
                         RichText::new(format_compact_cap(vol))
-                            .size(10.0)
+                            .size(10.5)
                             .monospace()
                             .color(theme.text_2()),
                     );
                 });
             }
             ui.label(
-                RichText::new("Click to open live chart (F2)")
-                    .size(9.5)
-                    .monospace()
-                    .color(theme.accent()),
+                RichText::new("Click to open live chart")
+                    .size(10.0)
+                    .strong()
+                    .color(theme.s1()),
             );
         });
     }
 
-    // Floating Zoom Controls (bottom-right)
+    // Floating Zoom Pill (bottom-right, TradingView dark pill)
     let mut zoom_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("f3_heatmap_zoom")
@@ -1826,41 +2318,112 @@ pub fn render_heatmap_view(
     );
     zoom_ui.set_clip_rect(zoom_rect.intersect(ui.clip_rect()));
     Frame::NONE
-        .fill(theme.bar())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(3))
+        .fill(Color32::from_rgb(0x1e, 0x22, 0x2d))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2e, 0x39)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(4))
         .show(&mut zoom_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let z_btn = |lbl: &str| {
                 Button::new(
                     RichText::new(lbl)
-                        .size(10.0)
-                        .monospace()
+                        .size(12.0)
                         .strong()
-                        .color(theme.text()),
+                        .color(Color32::WHITE),
                 )
-                .fill(theme.panel())
-                .stroke(Stroke::new(1.0, theme.line_2()))
-                .corner_radius(CornerRadius::same(2))
-                .min_size(vec2(26.0, 22.0))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(vec2(28.0, 24.0))
             };
-            if ui.add(z_btn("+")).on_hover_text("Zoom in").clicked() {
-                state.zoom = (state.zoom + 0.25).min(3.0);
+            if ui
+                .add(z_btn("+"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Zoom in")
+                .clicked()
+            {
+                state.zoom = (state.zoom + 0.25).min(4.0);
             }
             ui.label(
                 RichText::new(format!("{:.0}%", state.zoom * 100.0))
                     .size(8.5)
                     .monospace()
-                    .color(theme.muted()),
+                    .color(Color32::from_rgb(0x9a, 0xa0, 0xae)),
             );
-            if ui.add(z_btn("-")).on_hover_text("Zoom out").clicked() {
+            if ui
+                .add(z_btn("−"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Zoom out")
+                .clicked()
+            {
                 state.zoom = (state.zoom - 0.25).max(0.5);
             }
-            if ui.add(z_btn("RST")).on_hover_text("Reset view").clicked() {
+            if ui
+                .add(
+                    Button::new(
+                        RichText::new("Fit")
+                            .size(10.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(vec2(28.0, 22.0)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Reset view")
+                .clicked()
+            {
                 state.zoom = 1.0;
                 state.pan = Vec2::ZERO;
             }
+        });
+
+    // Bottom TradingView Continuous 7-Stop Color Legend Bar
+    let is_light = theme.resolved() == ResolvedTheme::Light;
+    let stops = legend_stops_for_scale(state.scale_pct, is_light);
+    Frame::NONE
+        .fill(theme.panel())
+        .inner_margin(Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let seg_w = 46.0_f32;
+                let bar_w_total = seg_w * stops.len() as f32;
+                let (leg_rect, _) =
+                    ui.allocate_exact_size(vec2(bar_w_total.min(ui.available_width()), 22.0), Sense::hover());
+                let lp = ui.painter();
+                let actual_seg_w = leg_rect.width() / stops.len() as f32;
+                for (i, (label, col)) in stops.iter().enumerate() {
+                    let x0 = leg_rect.left() + i as f32 * actual_seg_w;
+                    lp.text(
+                        Pos2::new(x0 + actual_seg_w * 0.5, leg_rect.top() + 5.5),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(9.5),
+                        theme.muted(),
+                    );
+                    let swatch = Rect::from_min_size(
+                        Pos2::new(x0, leg_rect.bottom() - 7.0),
+                        vec2(actual_seg_w, 6.0),
+                    );
+                    lp.rect_filled(swatch, CornerRadius::ZERO, *col);
+                }
+
+                if ui.available_width() >= 260.0 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} pairs · Click sector to drill down · Click tile for chart",
+                                items.len()
+                            ))
+                            .size(10.0)
+                            .color(theme.muted()),
+                        );
+                    });
+                }
+            });
         });
 
     actions
@@ -2007,5 +2570,271 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn build_heatmap_items_includes_all_catalog_pairs_even_without_ticks() {
+        let catalog: Vec<String> = vec![
+            "EURUSDM", "GBPUSDM", "USDJPYM", "AUDUSDM", "USDCADM", "USDCHFM", "NZDUSDM",
+            "XAUUSDM", "XAGUSDM", "XTIUSDM", "XBRUSDM", "XAUUSD247",
+            "BTCUSDT_PERP", "ETHUSDT_PERP", "SOLUSDT_PERP", "DOGEUSDT_PERP", "HYPEUSDT",
+            "AAVEUSDT", "UNIUSDT", "ARBUSDT", "OPUSDT", "CUSTOMCOINUSDT",
+            "BBCA", "BBRI", "BMRI", "TLKM", "GOTO", "AMMN.JK",
+            "AAPL", "MSFT", "NVDA", "META", "GOOGL", "PLTR",
+            "US10Y", "US02Y", "SPY", "QQQ", "US100", "DE40",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let state = HeatmapViewState::default();
+        let items = build_heatmap_items(&state, &[], &HashMap::new(), &HashMap::new(), &catalog, "");
+        assert!(
+            items.len() >= catalog.len(),
+            "expected all catalog symbols represented, got {} vs {}",
+            items.len(),
+            catalog.len()
+        );
+        for sym in ["CUSTOMCOINUSDT", "HYPEUSDT", "US10Y", "SPY", "US100", "DE40", "AMMN.JK"] {
+            assert!(
+                items.iter().any(|it| it.symbol == sym),
+                "missing catalog pair {sym} in heatmap items"
+            );
+        }
+        assert_eq!(infer_category("", "EURUSDM"), "forex");
+        assert_eq!(infer_category("", "XAUUSDM"), "metals");
+        assert_eq!(infer_category("", "US100"), "indices");
+        assert_eq!(infer_category("", "US10Y"), "bonds");
+        assert_eq!(infer_category("", "SPY"), "funds");
+        assert_eq!(infer_category("", "AMMN.JK"), "stocks_idx");
+
+        let (groups, nodes) =
+            compute_grouped_heatmap_layout(&items, 1280.0, 720.0, HeatmapLayoutMode::Squarified);
+        assert!(!groups.is_empty());
+        assert_eq!(nodes.len(), items.len());
+    }
+
+    #[test]
+    fn sector_and_subsector_drilldown_filters_and_renders_breadcrumb() {
+        let theme = OrcaTheme::default();
+        let mut logos = SymbolLogoCache::new();
+        let ctx = egui::Context::default();
+
+        // Drill into US equities -> grouped by subsectors
+        let mut state = HeatmapViewState {
+            focused_group: Some("stocks_us".to_string()),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = render_heatmap_view(
+                            ui,
+                            &theme,
+                            &mut state,
+                            &[],
+                            &HashMap::new(),
+                            &HashMap::new(),
+                            &[],
+                            "NVDA",
+                            &mut logos,
+                        );
+                    });
+                },
+            );
+            texts = collect_text_rects(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(texts.iter().any(|(t, _)| t.contains("All")));
+        assert!(texts.iter().any(|(t, _)| t.contains("Electronic technology")));
+        assert!(texts.iter().any(|(t, _)| t.contains("Technology services")));
+
+        // Drill into Technology services -> only Technology services pairs
+        state.focused_subsector = Some("Technology services".to_string());
+        let sub_items =
+            build_heatmap_items(&state, &[], &HashMap::new(), &HashMap::new(), &[], "MSFT");
+        assert!(!sub_items.is_empty());
+        assert!(sub_items
+            .iter()
+            .all(|it| it.subsector == "Technology services"));
+        assert!(sub_items.iter().any(|it| it.symbol == "MSFT"));
+        assert!(!sub_items.iter().any(|it| it.symbol == "JPM"));
+    }
+
+    #[test]
+    fn rank_sizing_produces_smooth_power_law_tail_without_checkerboard_wall() {
+        let watchlist: Vec<WatchlistRow> = (0..400)
+            .map(|i| WatchlistRow {
+                symbol: format!("SYN{i:03}"),
+                name: format!("Synthetic {i}"),
+                category: "stocks_us".to_string(),
+                last: 50.0,
+                bid: None,
+                ask: None,
+                pct_24h: None,
+                change_basis: None,
+                high_24h: None,
+                low_24h: None,
+                volume_24h: None,
+                spark: Vec::new(),
+                source: None,
+                received_at_ms: None,
+                stale: false,
+            })
+            .collect();
+        let state = HeatmapViewState {
+            focused_group: Some("stocks_us".to_string()),
+            ..Default::default()
+        };
+        let items = build_heatmap_items(&state, &watchlist, &HashMap::new(), &HashMap::new(), &[], "");
+        let (w, h) = (1280.0_f32, 720.0_f32);
+        let nodes = compute_squarified_treemap_raw(&items, w, h);
+        assert_eq!(nodes.len(), items.len());
+
+        let total_area = (w * h) as f64;
+        let nvda = nodes
+            .iter()
+            .find(|n| n.item.symbol == "NVDA")
+            .expect("NVDA node");
+        let nvda_pct = ((nvda.width * nvda.height) as f64 / total_area) * 100.0;
+        assert!(
+            nvda_pct >= 5.0,
+            "expected NVDA >= 5.0% canvas area, got {nvda_pct:.2}%"
+        );
+
+        let syn_nodes: Vec<&FullTreemapNode> = nodes
+            .iter()
+            .filter(|n| n.item.symbol.starts_with("SYN"))
+            .collect();
+        assert_eq!(syn_nodes.len(), 400);
+        let syn_area_pct: f64 = syn_nodes
+            .iter()
+            .map(|n| (n.width * n.height) as f64)
+            .sum::<f64>()
+            / total_area
+            * 100.0;
+        assert!(
+            syn_area_pct <= 22.0,
+            "expected unseeded tail <= 22% canvas area, got {syn_area_pct:.2}%"
+        );
+
+        let distinct_weights: HashSet<u64> = items
+            .iter()
+            .filter(|it| it.symbol.starts_with("SYN"))
+            .map(|it| (it.value * 10_000.0).round() as u64)
+            .collect();
+        assert!(
+            distinct_weights.len() >= 10,
+            "expected smooth Zipf decay with >= 10 distinct weights, got {}",
+            distinct_weights.len()
+        );
+    }
+
+    #[test]
+    fn daily_change_enqueue_prioritizes_largest_missing_tiles_and_skips_populated() {
+        let theme = OrcaTheme::default();
+        let mut logos = SymbolLogoCache::new();
+        let mut ticks = HashMap::new();
+        ticks.insert(
+            "NVDA".to_string(),
+            MarketTick {
+                s: "NVDA".to_string(),
+                p: 145.0,
+                chg24: Some(1.5),
+                t: 1_700_000_000_000,
+                ..Default::default()
+            },
+        );
+        let catalog = vec!["ZZZTL".to_string()];
+        let mut state = HeatmapViewState {
+            focused_group: Some("stocks_us".to_string()),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut emitted = Vec::new();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    emitted = render_heatmap_view(
+                        ui,
+                        &theme,
+                        &mut state,
+                        &[],
+                        &HashMap::new(),
+                        &ticks,
+                        &catalog,
+                        "NVDA",
+                        &mut logos,
+                    );
+                });
+            },
+        );
+        out.drop_without_applying_deltas();
+
+        let enqueued = emitted
+            .into_iter()
+            .find_map(|a| match a {
+                HeatmapViewAction::EnqueueDailyChanges(syms) => Some(syms),
+                _ => None,
+            })
+            .expect("expected EnqueueDailyChanges action");
+        assert!(
+            !enqueued.iter().any(|s| s == "NVDA"),
+            "populated symbol NVDA should be skipped"
+        );
+        let aapl_pos = enqueued
+            .iter()
+            .position(|s| s == "AAPL")
+            .expect("expected AAPL enqueued");
+        let tail_pos = enqueued
+            .iter()
+            .position(|s| s == "ZZZTL")
+            .expect("expected ZZZTL enqueued");
+        assert!(
+            aapl_pos < tail_pos,
+            "expected AAPL (pos {aapl_pos}) before ZZZTL (pos {tail_pos})"
+        );
+    }
+
+    #[test]
+    fn live_only_toggle_filters_to_symbols_with_change_pct() {
+        let mut ticks = HashMap::new();
+        ticks.insert(
+            "NVDA".to_string(),
+            MarketTick {
+                s: "NVDA".to_string(),
+                p: 145.0,
+                chg24: Some(2.1),
+                t: 1_700_000_000_000,
+                ..Default::default()
+            },
+        );
+        ticks.insert(
+            "BTCUSDT".to_string(),
+            MarketTick {
+                s: "BTCUSDT".to_string(),
+                p: 95_000.0,
+                chg24: Some(-1.4),
+                t: 1_700_000_000_000,
+                ..Default::default()
+            },
+        );
+        let state = HeatmapViewState {
+            live_only: true,
+            ..Default::default()
+        };
+        let items = build_heatmap_items(&state, &[], &HashMap::new(), &ticks, &[], "");
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|it| it.change_pct.is_some()));
     }
 }

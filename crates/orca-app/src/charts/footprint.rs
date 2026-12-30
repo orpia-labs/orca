@@ -382,10 +382,10 @@ pub fn render_footprint_canvas(
     let (rect, _response) = ui.allocate_exact_size(avail, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
-    painter.rect_filled(rect, CornerRadius::same(2), theme.bg());
+    painter.rect_filled(rect, CornerRadius::same(6), theme.canvas());
     painter.rect_stroke(
         rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );

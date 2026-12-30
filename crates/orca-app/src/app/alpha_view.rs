@@ -37,7 +37,7 @@ impl OrcaApp {
         Panel::top("alpha_toolbar")
             .exact_size(workspace::TOOLBAR_HEIGHT)
             .show_separator_line(true)
-            .frame(Frame::NONE.fill(theme.bar()))
+            .frame(Frame::NONE.fill(theme.panel()))
             .show(ui, |ui| {
                 let excluded = self.excluded_alpha_series();
                 let (slot_symbol, slot_tf, slot_chart_type, active_studies, slot_preset) =
@@ -93,7 +93,7 @@ impl OrcaApp {
                 ));
             });
         let rail_frame = Frame::NONE.fill(theme.panel());
-        let bar_frame = Frame::NONE.fill(theme.bar());
+        let bar_frame = Frame::NONE.fill(theme.panel());
         self.sync_alpha_drawing_toolbar_from_active_slot(active_slot);
         let mut rail_action = crate::views::alpha::drawing_rail::RailExtraAction::None;
         if self.alpha_drawing_toolbar.state.preferences.hidden {
@@ -130,10 +130,10 @@ impl OrcaApp {
                 ));
             });
         if let Some(tab) = self.alpha_sidebar {
-            let max_sidebar = (ui.available_width() - 260.0).clamp(240.0, 480.0);
+            let max_sidebar = (ui.available_width() - 320.0).clamp(240.0, 480.0);
             Panel::right("alpha_right_sidebar")
                 .resizable(true)
-                .default_size(310.0)
+                .default_size(320.0)
                 .size_range(240.0..=max_sidebar)
                 .show_separator_line(true)
                 .frame(Frame::NONE.fill(theme.panel()))
@@ -155,7 +155,7 @@ impl OrcaApp {
             Panel::bottom("alpha_bottom_strip")
                 .exact_size(workspace::BOTTOM_STRIP_HEIGHT)
                 .show_separator_line(true)
-                .frame(Frame::NONE.fill(theme.bar_2()))
+                .frame(Frame::NONE.fill(theme.panel()))
                 .show(ui, |ui| {
                     actions.extend(workspace::bottom_dock_strip(ui, &theme, None));
                 });
@@ -228,22 +228,26 @@ impl OrcaApp {
                     Frame::NONE
                         .fill(theme.panel())
                         .stroke(Stroke::new(1.0, theme.line()))
-                        .inner_margin(Margin::symmetric(8, 3))
+                        .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                workspace::render_code_badge(
-                                    ui,
-                                    &theme,
-                                    "FOOTPRINT",
-                                    20.0,
-                                    theme.accent(),
-                                );
+                                Frame::NONE
+                                    .fill(theme.brand_blue_tint())
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Footprint")
+                                                .size(10.0)
+                                                .strong()
+                                                .color(theme.s1()),
+                                        );
+                                    });
                                 ui.label(
-                                    RichText::new(mapped_sym.unwrap_or("UNSUPPORTED INSTRUMENT"))
-                                        .size(11.0)
+                                    RichText::new(mapped_sym.unwrap_or("Unsupported instrument"))
+                                        .size(11.5)
                                         .strong()
-                                        .monospace()
                                         .color(if mapped_sym.is_some() {
                                             theme.text()
                                         } else {
@@ -477,11 +481,11 @@ impl OrcaApp {
     pub(super) fn render_alpha_right_sidebar(&mut self, ui: &mut egui::Ui, tab: SidebarTab) {
         let theme = self.theme.clone();
         let panel_rect = ui.max_rect();
-        let hdr_h = 28.0;
+        let hdr_h = 34.0;
         let hdr_w = panel_rect.width().max(1.0);
         let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(hdr_w, hdr_h), egui::Sense::hover());
         ui.painter()
-            .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+            .rect_filled(hdr_rect, CornerRadius::ZERO, theme.panel());
         ui.painter().line_segment(
             [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
             Stroke::new(1.0, theme.line()),
@@ -490,7 +494,7 @@ impl OrcaApp {
         let tabs_rect = egui::Rect::from_min_max(
             hdr_rect.min,
             egui::Pos2::new(
-                (hdr_rect.right() - 28.0).max(hdr_rect.left()),
+                (hdr_rect.right() - 30.0).max(hdr_rect.left()),
                 hdr_rect.bottom(),
             ),
         );
@@ -502,36 +506,38 @@ impl OrcaApp {
         );
         hdr_ui.set_clip_rect(tabs_rect.intersect(ui.clip_rect()));
         hdr_ui.spacing_mut().item_spacing.x = 2.0;
-        hdr_ui.add_space(4.0);
+        hdr_ui.add_space(6.0);
         for (entry, lbl) in SidebarTab::ALL {
             let active = entry == tab;
-            let mut text = RichText::new(lbl).size(10.0).monospace();
+            let mut text = RichText::new(lbl).size(11.0);
             text = if active {
-                text.strong().color(theme.accent())
+                text.strong().color(theme.text())
             } else {
                 text.color(theme.muted())
             };
             let btn = egui::Button::new(text)
                 .frame_when_inactive(false)
-                .corner_radius(CornerRadius::ZERO)
-                .min_size(egui::vec2(34.0, hdr_h - 1.0));
-            let resp = hdr_ui.add(btn);
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(30.0, hdr_h - 4.0));
+            let resp = hdr_ui
+                .add(btn)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             if active {
                 hdr_ui.painter().rect_filled(
                     egui::Rect::from_min_size(
-                        egui::pos2(resp.rect.left(), hdr_rect.bottom() - 2.0),
-                        egui::vec2(resp.rect.width(), 2.0),
+                        egui::pos2(resp.rect.left() + 4.0, hdr_rect.bottom() - 2.0),
+                        egui::vec2((resp.rect.width() - 8.0).max(12.0), 2.0),
                     ),
-                    CornerRadius::ZERO,
-                    theme.accent(),
+                    CornerRadius::same(1),
+                    theme.s1(),
                 );
             } else if resp.hovered() {
                 hdr_ui.painter().rect_filled(
                     egui::Rect::from_min_size(
-                        egui::pos2(resp.rect.left(), hdr_rect.bottom() - 1.0),
-                        egui::vec2(resp.rect.width(), 1.0),
+                        egui::pos2(resp.rect.left() + 4.0, hdr_rect.bottom() - 1.0),
+                        egui::vec2((resp.rect.width() - 8.0).max(12.0), 1.0),
                     ),
-                    CornerRadius::ZERO,
+                    CornerRadius::same(1),
                     theme.line(),
                 );
             }
@@ -581,7 +587,11 @@ impl OrcaApp {
         body_ui.set_max_width(body_rect.width().max(1.0));
 
         Frame::NONE
-            .inner_margin(Margin::symmetric(8, 6))
+            .inner_margin(if tab == SidebarTab::Watchlist {
+                Margin::ZERO
+            } else {
+                Margin::symmetric(8, 6)
+            })
             .show(&mut body_ui, |ui| {
                 let inner_w = ui.available_width().max(1.0);
                 ui.set_max_width(inner_w);
@@ -672,6 +682,40 @@ impl OrcaApp {
                     }
                 }
                 SidebarTab::Watchlist => {
+                    if !self
+                        .alpha_watchlist
+                        .cached_daily_symbol
+                        .eq_ignore_ascii_case(&self.active_symbol)
+                    {
+                        self.alpha_watchlist.cached_daily_symbol = self.active_symbol.clone();
+                        let mut daily = self
+                            .core
+                            .db()
+                            .load_candle_cache(&self.active_symbol, "1D")
+                            .ok()
+                            .flatten()
+                            .map(|cached| {
+                                cached
+                                    .bars
+                                    .iter()
+                                    .filter_map(crate::charts::parse_candle_row)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        daily.sort_by_key(|b| b.time);
+                        self.alpha_watchlist.cached_daily_bars = daily;
+                    }
+                    let daily_bars = std::mem::take(&mut self.alpha_watchlist.cached_daily_bars);
+                    let details_ctx = WatchlistDetailsContext {
+                        active_bars: self.chart_panel.bars(),
+                        daily_bars: &daily_bars,
+                        active_tf: &self.active_tf,
+                        daily_cache: &self.monitor.daily_cache,
+                        news: &self.monitor.news,
+                        community_ideas: &self.community_view.ideas,
+                        community_avatars: &self.community_view.author_avatars,
+                        ws_connected: self.ws_connected,
+                    };
                     let wl_actions = render_alpha_watchlist_sidebar(
                         ui,
                         &self.theme,
@@ -679,8 +723,10 @@ impl OrcaApp {
                         &self.monitor.watchlist_rows,
                         &self.ticks,
                         &self.active_symbol,
-                        &mut self.alpha_watchlist_filter,
+                        &mut self.alpha_watchlist,
+                        &details_ctx,
                     );
+                    self.alpha_watchlist.cached_daily_bars = daily_bars;
                     for wl_action in wl_actions {
                         match wl_action {
                             SidebarWatchlistAction::FocusSymbol(sym) => {
@@ -688,6 +734,34 @@ impl OrcaApp {
                             }
                             SidebarWatchlistAction::GroupsChanged => {
                                 self.persist_watchlist_groups();
+                            }
+                            SidebarWatchlistAction::OpenSymbolSearch => {
+                                self.open_symbol_search();
+                            }
+                            SidebarWatchlistAction::OpenInspector => {
+                                self.show_inspector = true;
+                            }
+                            SidebarWatchlistAction::OpenNewsTab => {
+                                self.alpha_news_symbol_only = true;
+                                self.alpha_news_show_social = false;
+                                self.alpha_sidebar = Some(SidebarTab::News);
+                            }
+                            SidebarWatchlistAction::OpenNewsArticle(article) => {
+                                self.open_news_reader(article);
+                            }
+                            SidebarWatchlistAction::OpenAlertsTab => {
+                                self.alpha_sidebar = Some(SidebarTab::Alerts);
+                            }
+                            SidebarWatchlistAction::OpenAiTechnicals => {
+                                self.alpha_sidebar = Some(SidebarTab::AiAgent);
+                            }
+                            SidebarWatchlistAction::OpenCommunity(idea_id) => {
+                                if let Some(id) = idea_id {
+                                    self.community_view.selected_idea_id = Some(id);
+                                }
+                                self.community_view.active_tab =
+                                    crate::views::community::CommunityTab::Ideas;
+                                self.set_active_view(ViewId::Community);
                             }
                         }
                     }

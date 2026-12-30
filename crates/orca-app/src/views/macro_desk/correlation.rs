@@ -2,26 +2,27 @@ use std::collections::HashSet;
 
 use chrono::DateTime;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense, Shape,
-    Stroke,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Shape, Stroke,
 };
 
 use super::analytics::{describe_correlation, CorrelationMatrix, NormalizedSeries};
 use super::MacroDeskAction;
 use crate::theme::{OrcaTheme, ResolvedTheme};
 
-const MATRIX_COL_HDR_H: f32 = 20.0;
-const MATRIX_CELL_H: f32 = 26.0;
-const MATRIX_GAP: f32 = 2.0;
+const MATRIX_COL_HDR_H: f32 = 24.0;
+const MATRIX_CELL_H: f32 = 34.0;
+const MATRIX_GAP: f32 = 3.0;
 
 pub fn correlation_matrix_card_height(row_count: usize, has_selected_pair: bool) -> f32 {
     if row_count == 0 {
-        return 72.0;
+        return 80.0;
     }
     let grid_h =
         MATRIX_COL_HDR_H + row_count as f32 * MATRIX_CELL_H + (row_count - 1) as f32 * MATRIX_GAP;
-    let footer_h = if has_selected_pair { 28.0 } else { 0.0 };
-    16.0 + 22.0 + grid_h + footer_h + 6.0
+    let legend_h = 22.0;
+    let footer_h = if has_selected_pair { 40.0 } else { 0.0 };
+    20.0 + 28.0 + grid_h + legend_h + footer_h + 6.0
 }
 
 fn render_fixed_panel(
@@ -33,14 +34,14 @@ fn render_fixed_panel(
 ) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(3), theme.panel());
+    p.rect_filled(rect, CornerRadius::same(10), theme.panel());
     p.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(10),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
-    let inner_rect = rect.shrink2(egui::vec2(10.0, 8.0));
+    let inner_rect = rect.shrink2(egui::vec2(12.0, 10.0));
     let inner_w = inner_rect.width().max(120.0);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -54,21 +55,21 @@ fn render_fixed_panel(
 fn series_color(theme: &OrcaTheme, idx: usize) -> Color32 {
     if theme.resolved() == ResolvedTheme::Dark {
         const DARK_PALETTE: [Color32; 6] = [
-            Color32::from_rgb(0x4c, 0xa6, 0xff),
+            Color32::from_rgb(0x5b, 0x9c, 0xf6),
             Color32::from_rgb(0xf4, 0xc1, 0x6b),
-            Color32::from_rgb(0x1f, 0xc4, 0x9b),
+            Color32::from_rgb(0x08, 0xa8, 0x8a),
             Color32::from_rgb(0xc6, 0x8b, 0xff),
-            Color32::from_rgb(0xff, 0x74, 0x7c),
+            Color32::from_rgb(0xf7, 0x52, 0x5f),
             Color32::from_rgb(0x9a, 0xd8, 0x5c),
         ];
         DARK_PALETTE[idx % DARK_PALETTE.len()]
     } else {
         const LIGHT_PALETTE: [Color32; 6] = [
-            Color32::from_rgb(0x14, 0x5d, 0xb8),
-            Color32::from_rgb(0xb0, 0x6d, 0x00),
-            Color32::from_rgb(0x0c, 0x7a, 0x62),
+            Color32::from_rgb(0x1e, 0x53, 0xe5),
+            Color32::from_rgb(0x9f, 0x5e, 0x00),
+            Color32::from_rgb(0x06, 0x76, 0x63),
             Color32::from_rgb(0x6e, 0x36, 0xb5),
-            Color32::from_rgb(0xb8, 0x26, 0x33),
+            Color32::from_rgb(0xc4, 0x23, 0x33),
             Color32::from_rgb(0x3a, 0x72, 0x16),
         ];
         LIGHT_PALETTE[idx % LIGHT_PALETTE.len()]
@@ -91,15 +92,26 @@ fn blend_color(base: Color32, target: Color32, t: f32) -> Color32 {
 
 fn cell_fill_and_fg(theme: &OrcaTheme, is_diag: bool, value: Option<f64>) -> (Color32, Color32) {
     if is_diag {
-        return (theme.bar_2(), theme.muted());
+        return (theme.bar(), theme.muted());
     }
     let Some(r) = value else {
-        return (theme.bar_2(), theme.muted());
+        return (theme.bar(), theme.muted());
     };
     let intensity = r.abs() as f32;
-    let tint = if r >= 0.0 { theme.up() } else { theme.down() };
-    let bg = blend_color(theme.panel(), tint, 0.12 + intensity * 0.56);
-    let fg = if intensity >= 0.62 && theme.resolved() == ResolvedTheme::Light {
+    let is_dark = theme.resolved() == ResolvedTheme::Dark;
+    let target = if r >= 0.0 {
+        if is_dark {
+            Color32::from_rgb(0x08, 0x7a, 0x53)
+        } else {
+            Color32::from_rgb(0x06, 0x76, 0x63)
+        }
+    } else if is_dark {
+        Color32::from_rgb(0x99, 0x1f, 0x29)
+    } else {
+        Color32::from_rgb(0xc4, 0x23, 0x33)
+    };
+    let bg = blend_color(theme.panel(), target, 0.14 + intensity * 0.72);
+    let fg = if intensity >= 0.58 {
         Color32::WHITE
     } else {
         theme.text()
@@ -123,52 +135,66 @@ pub fn render_correlation_matrix_card(
 ) {
     render_fixed_panel(ui, theme, width, height, |ui, inner_w| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
-                RichText::new("CROSS-ASSET CORRELATION MATRIX")
-                    .size(10.5)
+                RichText::new("Cross-Asset Correlation")
+                    .size(13.0)
                     .strong()
-                    .color(theme.accent()),
+                    .color(theme.text()),
             );
-            ui.label(
-                RichText::new(format!("LOG RETURNS · {horizon_label}"))
-                    .size(9.5)
-                    .monospace()
-                    .color(theme.muted()),
-            );
+            Frame::NONE
+                .fill(theme.bar())
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(7, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("{horizon_label} log returns"))
+                            .size(10.0)
+                            .color(theme.muted()),
+                    );
+                });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (badge_txt, badge_col) = if offline_preview {
-                    ("PREVIEW".to_string(), theme.warn())
+                let (badge_txt, badge_fg, badge_bg) = if offline_preview {
+                    ("Preview".to_string(), theme.warn(), theme.warn_bg())
                 } else if loaded_count == total_count && total_count > 0 {
-                    (format!("{loaded_count}/{total_count} LIVE"), theme.up())
+                    (
+                        format!("{loaded_count}/{total_count} Live"),
+                        theme.up(),
+                        theme.up_bg(),
+                    )
                 } else {
-                    (format!("SYNCING {loaded_count}/{total_count}"), theme.warn())
+                    (
+                        format!("Syncing {loaded_count}/{total_count}"),
+                        theme.warn(),
+                        theme.warn_bg(),
+                    )
                 };
-                ui.label(
-                    RichText::new(badge_txt)
-                        .size(9.5)
-                        .monospace()
-                        .strong()
-                        .color(badge_col),
-                );
+                Frame::NONE
+                    .fill(badge_bg)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(badge_txt).size(9.5).strong().color(badge_fg));
+                    });
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
         let n = matrix.labels.len();
         if n == 0 {
             ui.label(
                 RichText::new("No basket instruments configured.")
-                    .size(11.0)
+                    .size(11.5)
                     .color(theme.muted()),
             );
             return;
         }
 
-        let row_lbl_w = 44.0_f32;
+        let row_lbl_w = 52.0_f32;
         let grid_w = (inner_w - row_lbl_w).max(120.0);
         let cell_w = ((grid_w - MATRIX_GAP * (n as f32 - 1.0)) / n as f32)
             .floor()
-            .max(24.0);
+            .max(28.0);
         let total_h =
             MATRIX_COL_HDR_H + n as f32 * MATRIX_CELL_H + (n.saturating_sub(1)) as f32 * MATRIX_GAP;
 
@@ -178,6 +204,7 @@ pub fn render_correlation_matrix_card(
         let pointer_pos = resp.hover_pos();
         let clicked = resp.clicked();
         let mut tooltip_text: Option<String> = None;
+        let mut pointer_interactive = false;
 
         for (col, label) in matrix.labels.iter().enumerate() {
             let x = rect.left() + row_lbl_w + col as f32 * (cell_w + MATRIX_GAP);
@@ -187,7 +214,8 @@ pub fn render_correlation_matrix_card(
             );
             let hovered = pointer_pos.is_some_and(|pos| hdr_rect.contains(pos));
             if hovered {
-                p.rect_filled(hdr_rect, CornerRadius::same(2), theme.bar());
+                pointer_interactive = true;
+                p.rect_filled(hdr_rect, CornerRadius::same(6), theme.bar());
                 tooltip_text = Some(format!("Open {} in Alpha (F2)", matrix.symbols[col]));
                 if clicked {
                     actions.push(MacroDeskAction::OpenSymbolInAlpha(
@@ -199,9 +227,9 @@ pub fn render_correlation_matrix_card(
                 hdr_rect.center(),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::monospace(10.0),
+                FontId::proportional(10.5),
                 if hovered {
-                    theme.accent()
+                    theme.s1()
                 } else {
                     theme.text_2()
                 },
@@ -212,11 +240,12 @@ pub fn render_correlation_matrix_card(
             let y = rect.top() + MATRIX_COL_HDR_H + row as f32 * (MATRIX_CELL_H + MATRIX_GAP);
             let lbl_rect = Rect::from_min_size(
                 Pos2::new(rect.left(), y),
-                egui::vec2(row_lbl_w - 4.0, MATRIX_CELL_H),
+                egui::vec2(row_lbl_w - 6.0, MATRIX_CELL_H),
             );
             let lbl_hover = pointer_pos.is_some_and(|pos| lbl_rect.contains(pos));
             if lbl_hover {
-                p.rect_filled(lbl_rect, CornerRadius::same(2), theme.bar());
+                pointer_interactive = true;
+                p.rect_filled(lbl_rect, CornerRadius::same(6), theme.bar());
                 tooltip_text = Some(format!("Open {} in Alpha (F2)", matrix.symbols[row]));
                 if clicked {
                     actions.push(MacroDeskAction::OpenSymbolInAlpha(
@@ -225,12 +254,12 @@ pub fn render_correlation_matrix_card(
                 }
             }
             p.text(
-                Pos2::new(lbl_rect.right() - 2.0, lbl_rect.center().y),
+                Pos2::new(lbl_rect.right() - 4.0, lbl_rect.center().y),
                 Align2::RIGHT_CENTER,
                 &matrix.labels[row],
-                FontId::monospace(10.0),
+                FontId::proportional(10.5),
                 if lbl_hover {
-                    theme.accent()
+                    theme.s1()
                 } else {
                     theme.text_2()
                 },
@@ -250,20 +279,20 @@ pub fn render_correlation_matrix_card(
                     (a == sym_a && b == sym_b) || (a == sym_b && b == sym_a)
                 });
 
-                p.rect_filled(cell_rect, CornerRadius::same(2), fill);
+                p.rect_filled(cell_rect, CornerRadius::same(6), fill);
                 let hovered = pointer_pos.is_some_and(|pos| cell_rect.contains(pos));
                 if is_selected {
                     p.rect_stroke(
                         cell_rect,
-                        CornerRadius::same(2),
-                        Stroke::new(1.5, theme.accent()),
+                        CornerRadius::same(6),
+                        Stroke::new(1.8, theme.s1()),
                         egui::StrokeKind::Inside,
                     );
                 } else if hovered {
                     p.rect_stroke(
                         cell_rect,
-                        CornerRadius::same(2),
-                        Stroke::new(1.0, theme.text_2()),
+                        CornerRadius::same(6),
+                        Stroke::new(1.2, theme.text()),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -272,19 +301,22 @@ pub fn render_correlation_matrix_card(
                     (true, _) => "1.00".to_string(),
                     (false, Some((r, _))) => format!("{r:+.2}"),
                     (false, None) if loaded_count < total_count && !offline_preview => {
-                        "...".to_string()
+                        "…".to_string()
                     }
-                    (false, None) => "--".to_string(),
+                    (false, None) => "—".to_string(),
                 };
                 p.text(
                     cell_rect.center(),
                     Align2::CENTER_CENTER,
                     txt,
-                    FontId::monospace(10.0),
+                    FontId::monospace(11.0),
                     fg,
                 );
 
                 if hovered {
+                    if !is_diag {
+                        pointer_interactive = true;
+                    }
                     tooltip_text = Some(match entry {
                         Some((r, samples)) => format!(
                             "{sym_a} vs {sym_b}\nr = {r:+.3} ({samples} returns)\n{}",
@@ -299,54 +331,115 @@ pub fn render_correlation_matrix_card(
             }
         }
 
+        if pointer_interactive {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         if let Some(tip) = tooltip_text {
             resp.on_hover_text(tip);
         }
 
+        // Compact diverging scale legend
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("-1.0 Inverse").size(9.5).color(theme.muted()));
+            let stops = [-1.0_f64, -0.5, 0.0, 0.5, 1.0];
+            for s in stops {
+                let (swatch, _) = cell_fill_and_fg(theme, s == 0.0, Some(s));
+                let (sr, _) = ui.allocate_exact_size(egui::vec2(16.0, 6.0), Sense::hover());
+                ui.painter().rect_filled(sr, CornerRadius::same(2), swatch);
+            }
+            ui.label(
+                RichText::new("+1.0 Correlated")
+                    .size(9.5)
+                    .color(theme.muted()),
+            );
+        });
+
         if let Some((sym_a, sym_b)) = selected_pair.clone() {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let pair_info = matrix
                 .symbols
                 .iter()
                 .position(|s| s == &sym_a)
                 .zip(matrix.symbols.iter().position(|s| s == &sym_b))
                 .and_then(|(i, j)| matrix.cells[i][j]);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let summary = match pair_info {
-                    Some((r, n)) => format!(
-                        "SELECTED: {sym_a} / {sym_b} · r={r:+.2} ({n} bars, {})",
-                        describe_correlation(r)
-                    ),
-                    None => format!("SELECTED: {sym_a} / {sym_b} · waiting for overlap"),
-                };
-                ui.label(
-                    RichText::new(summary)
-                        .size(9.5)
-                        .monospace()
-                        .color(theme.text_2()),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button(format!(
-                            "OPEN {}",
-                            sym_b.chars().take(6).collect::<String>()
-                        ))
-                        .clicked()
-                    {
-                        actions.push(MacroDeskAction::OpenSymbolInAlpha(sym_b));
-                    }
-                    if ui
-                        .small_button(format!(
-                            "OPEN {}",
-                            sym_a.chars().take(6).collect::<String>()
-                        ))
-                        .clicked()
-                    {
-                        actions.push(MacroDeskAction::OpenSymbolInAlpha(sym_a));
-                    }
+            Frame::NONE
+                .fill(theme.bar_2())
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let summary = match pair_info {
+                            Some((r, n)) => format!(
+                                "{sym_a} / {sym_b} · r={r:+.2} ({n} bars, {})",
+                                describe_correlation(r)
+                            ),
+                            None => format!("{sym_a} / {sym_b} · waiting for overlap"),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(summary)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme.text_2()),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let clear_btn = egui::Button::new(
+                                RichText::new("×").size(11.5).color(theme.muted()),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6));
+                            if ui
+                                .add(clear_btn)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Clear selection")
+                                .clicked()
+                            {
+                                *selected_pair = None;
+                            }
+                            let short_b: String = sym_b.chars().take(6).collect();
+                            let open_b = egui::Button::new(
+                                RichText::new(format!("Open {short_b}"))
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme.s1()),
+                            )
+                            .fill(theme.brand_blue_tint())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6));
+                            if ui
+                                .add(open_b)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                actions.push(MacroDeskAction::OpenSymbolInAlpha(sym_b));
+                            }
+                            let short_a: String = sym_a.chars().take(6).collect();
+                            let open_a = egui::Button::new(
+                                RichText::new(format!("Open {short_a}"))
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme.s1()),
+                            )
+                            .fill(theme.brand_blue_tint())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6));
+                            if ui
+                                .add(open_a)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                actions.push(MacroDeskAction::OpenSymbolInAlpha(sym_a));
+                            }
+                        });
+                    });
                 });
-            });
         }
     });
 }
@@ -365,29 +458,30 @@ pub fn render_relative_performance_card(
     render_fixed_panel(ui, theme, width, height, |ui, inner_w| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("NORMALIZED RELATIVE PERFORMANCE (%)")
-                    .size(10.5)
+                RichText::new("Relative Performance (%)")
+                    .size(13.0)
                     .strong()
-                    .color(theme.accent()),
+                    .color(theme.text()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let tag = if offline_preview {
-                    format!("PREVIEW · {horizon_label}")
+                    format!("Preview · {horizon_label}")
                 } else {
-                    format!("SHARED WINDOW · {horizon_label}")
+                    format!("Shared window · {horizon_label}")
                 };
-                ui.label(
-                    RichText::new(tag)
-                        .size(9.5)
-                        .monospace()
-                        .color(theme.muted()),
-                );
+                Frame::NONE
+                    .fill(theme.bar())
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(tag).size(9.5).color(theme.muted()));
+                    });
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(5.0, 3.0);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
             for (idx, s) in normalized.iter().enumerate() {
                 let hidden = hidden_symbols.contains(&s.symbol);
                 let col = if s.stale {
@@ -396,41 +490,73 @@ pub fn render_relative_performance_card(
                     series_color(theme, idx)
                 };
                 let label = if s.stale {
-                    format!("{} STALE", s.short_label)
+                    format!("{} Stale", s.short_label)
                 } else {
                     let sign = if s.latest_pct >= 0.0 { "+" } else { "" };
                     format!("{} {sign}{:.2}%", s.short_label, s.latest_pct)
                 };
-                let btn = egui::Button::new(
-                    RichText::new(label)
-                        .size(9.5)
-                        .monospace()
-                        .color(if hidden || s.stale {
-                            theme.muted()
-                        } else {
-                            col
-                        }),
-                )
-                .fill(if hidden || s.stale {
-                    Color32::TRANSPARENT
+                let font = FontId::monospace(10.0);
+                let fg = if hidden || s.stale {
+                    theme.muted()
                 } else {
-                    theme.bar_2()
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if hidden || s.stale {
-                        theme.line_2()
-                    } else {
-                        col
-                    },
-                ))
-                .corner_radius(CornerRadius::same(2));
+                    theme.text()
+                };
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(label.clone(), font.clone(), fg);
+                let chip_w = 22.0 + galley.size().x + 8.0;
+                let (chip_rect, chip_resp) =
+                    ui.allocate_exact_size(egui::vec2(chip_w, 22.0), Sense::click());
+                let bg = if hidden || s.stale {
+                    Color32::TRANSPARENT
+                } else if chip_resp.hovered() {
+                    theme.sel()
+                } else {
+                    theme.bar()
+                };
+                let cp = ui.painter();
+                cp.rect_filled(chip_rect, CornerRadius::same(11), bg);
+                cp.rect_stroke(
+                    chip_rect,
+                    CornerRadius::same(11),
+                    Stroke::new(
+                        1.0,
+                        if hidden || s.stale {
+                            theme.line()
+                        } else {
+                            Color32::TRANSPARENT
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                cp.circle_filled(
+                    Pos2::new(chip_rect.left() + 10.0, chip_rect.center().y),
+                    3.2,
+                    col,
+                );
+                cp.text(
+                    Pos2::new(chip_rect.left() + 18.0, chip_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    font,
+                    fg,
+                );
+
                 let hover = if s.stale {
                     "Outside active correlation window (excluded from plot)"
                 } else {
                     "Toggle series visibility"
                 };
-                if ui.add(btn).on_hover_text(hover).clicked() && !s.stale {
+                if chip_resp
+                    .on_hover_cursor(if s.stale {
+                        CursorIcon::Default
+                    } else {
+                        CursorIcon::PointingHand
+                    })
+                    .on_hover_text(hover)
+                    .clicked()
+                    && !s.stale
+                {
                     if hidden {
                         hidden_symbols.remove(&s.symbol);
                     } else {
@@ -439,15 +565,15 @@ pub fn render_relative_performance_card(
                 }
             }
         });
-        ui.add_space(5.0);
+        ui.add_space(6.0);
 
-        let chart_h = ui.available_height().max(110.0);
+        let chart_h = ui.available_height().max(120.0);
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(inner_w, chart_h), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+        p.rect_filled(rect, CornerRadius::same(8), theme.canvas());
         p.rect_stroke(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::same(8),
             Stroke::new(1.0, theme.line_2()),
             egui::StrokeKind::Inside,
         );
@@ -467,7 +593,7 @@ pub fn render_relative_performance_card(
                 } else {
                     "No active in-window series visible. Click a legend chip above."
                 },
-                FontId::proportional(11.0),
+                FontId::proportional(11.5),
                 theme.muted(),
             );
             return;
@@ -490,11 +616,10 @@ pub fn render_relative_performance_card(
         max_v += span_v * 0.12;
         let span_ts = (max_ts - min_ts).max(1) as f32;
 
-        // Dedicated left Y-axis gutter, right series-tag gutter, bottom X-axis gutter
-        let pad_left = 44.0_f32;
-        let pad_right = 42.0_f32;
-        let pad_top = 10.0_f32;
-        let pad_bot = 16.0_f32;
+        let pad_left = 48.0_f32;
+        let pad_right = 46.0_f32;
+        let pad_top = 12.0_f32;
+        let pad_bot = 20.0_f32;
         let plot = Rect::from_min_max(
             Pos2::new(rect.left() + pad_left, rect.top() + pad_top),
             Pos2::new(
@@ -509,7 +634,6 @@ pub fn render_relative_performance_card(
             plot.bottom() - norm * plot.height()
         };
 
-        // Horizontal gridlines & left Y-axis labels
         for frac in [0.0_f64, 0.5, 1.0] {
             let val = min_v + (max_v - min_v) * frac;
             let y = map_y(val);
@@ -519,15 +643,14 @@ pub fn render_relative_performance_card(
             );
             let sign = if val > 0.005 { "+" } else { "" };
             p.text(
-                Pos2::new(plot.left() - 5.0, y),
+                Pos2::new(plot.left() - 6.0, y),
                 Align2::RIGHT_CENTER,
                 format!("{sign}{val:.1}%"),
-                FontId::monospace(8.5),
+                FontId::monospace(9.5),
                 theme.muted(),
             );
         }
 
-        // Dashed 0.0% baseline
         if min_v <= 0.0 && max_v >= 0.0 {
             let zero_y = map_y(0.0);
             let mut x = plot.left();
@@ -541,7 +664,6 @@ pub fn render_relative_performance_card(
             }
         }
 
-        // Bottom X-axis timestamps (start, mid, end)
         let format_ts = |ts: i64| {
             DateTime::from_timestamp(ts, 0)
                 .map(|dt| dt.format("%d %b %H:%M").to_string())
@@ -549,28 +671,27 @@ pub fn render_relative_performance_card(
         };
         let mid_ts = min_ts + (max_ts - min_ts) / 2;
         p.text(
-            Pos2::new(plot.left(), rect.bottom() - 3.0),
+            Pos2::new(plot.left(), rect.bottom() - 4.0),
             Align2::LEFT_BOTTOM,
             format_ts(min_ts),
-            FontId::monospace(8.0),
+            FontId::monospace(9.5),
             theme.muted(),
         );
         p.text(
-            Pos2::new(plot.center().x, rect.bottom() - 3.0),
+            Pos2::new(plot.center().x, rect.bottom() - 4.0),
             Align2::CENTER_BOTTOM,
             format_ts(mid_ts),
-            FontId::monospace(8.0),
+            FontId::monospace(9.5),
             theme.muted(),
         );
         p.text(
-            Pos2::new(plot.right(), rect.bottom() - 3.0),
+            Pos2::new(plot.right(), rect.bottom() - 4.0),
             Align2::RIGHT_BOTTOM,
             format_ts(max_ts),
-            FontId::monospace(8.0),
+            FontId::monospace(9.5),
             theme.muted(),
         );
 
-        // Plot clipped series lines inside plot rect
         let plot_painter = p.with_clip_rect(plot.intersect(ui.clip_rect()));
         let mut end_tags: Vec<(f32, String, Color32)> = Vec::with_capacity(visible.len());
         for (idx, s) in &visible {
@@ -580,16 +701,16 @@ pub fn render_relative_performance_card(
                 .iter()
                 .map(|&(ts, v)| Pos2::new(map_x(ts), map_y(v)))
                 .collect();
-            plot_painter.add(Shape::line(pts, Stroke::new(1.6, col)));
-            if let Some(&(_, last_v)) = s.points.last() {
-                let y = map_y(last_v).clamp(plot.top() + 5.0, plot.bottom() - 5.0);
+            plot_painter.add(Shape::line(pts.clone(), Stroke::new(2.0, col)));
+            if let Some(&last_pt) = pts.last() {
+                plot_painter.circle_filled(last_pt, 3.2, col);
+                let y = last_pt.y.clamp(plot.top() + 5.0, plot.bottom() - 5.0);
                 end_tags.push((y, s.short_label.clone(), col));
             }
         }
 
-        // Vertical de-collision for right-gutter labels, clamped inside plot bounds
         end_tags.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let min_gap = 10.5_f32;
+        let min_gap = 12.0_f32;
         let top_lim = plot.top() + 5.0;
         let bot_lim = plot.bottom() - 5.0;
         let mut ys: Vec<f32> = end_tags.iter().map(|(y, _, _)| *y).collect();
@@ -609,15 +730,14 @@ pub fn render_relative_performance_card(
         for (i, (_, lbl, col)) in end_tags.into_iter().enumerate() {
             let y = ys[i].clamp(top_lim, bot_lim);
             p.text(
-                Pos2::new(plot.right() + 5.0, y),
+                Pos2::new(plot.right() + 6.0, y),
                 Align2::LEFT_CENTER,
                 lbl,
-                FontId::monospace(8.5),
+                FontId::proportional(9.5),
                 col,
             );
         }
 
-        // Hover crosshair readout
         if let Some(pos) = resp.hover_pos() {
             if plot.contains(pos) {
                 let ratio = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
@@ -625,25 +745,30 @@ pub fn render_relative_performance_card(
                 let cx = map_x(target_ts);
                 p.line_segment(
                     [Pos2::new(cx, plot.top()), Pos2::new(cx, plot.bottom())],
-                    Stroke::new(1.0, theme.accent().gamma_multiply(0.65)),
+                    Stroke::new(1.0, theme.s1().gamma_multiply(0.7)),
                 );
 
-                let mut readouts: Vec<(&str, f64)> = visible
+                let mut readouts: Vec<(&str, f64, i64, Color32)> = visible
                     .iter()
-                    .filter_map(|(_, s)| {
+                    .filter_map(|(idx, s)| {
                         s.points
                             .iter()
                             .min_by_key(|(ts, _)| (ts - target_ts).abs())
-                            .map(|(_, v)| (s.short_label.as_str(), *v))
+                            .map(|(ts, v)| (s.short_label.as_str(), *v, *ts, series_color(theme, *idx)))
                     })
                     .collect();
+                for &(_, v, ts, col) in &readouts {
+                    let pt = Pos2::new(map_x(ts), map_y(v));
+                    plot_painter.circle_filled(pt, 3.6, col);
+                    plot_painter.circle_stroke(pt, 3.6, Stroke::new(1.0, theme.panel()));
+                }
                 readouts.sort_by(|a, b| b.1.total_cmp(&a.1));
 
                 let ts_label = DateTime::from_timestamp(target_ts, 0)
                     .map(|dt| dt.format("%d %b %H:%M UTC").to_string())
                     .unwrap_or_else(|| target_ts.to_string());
                 let mut tip_lines = vec![ts_label];
-                for (lbl, v) in readouts {
+                for (lbl, v, _, _) in readouts {
                     let sign = if v >= 0.0 { "+" } else { "" };
                     tip_lines.push(format!("{lbl}: {sign}{v:.2}%"));
                 }

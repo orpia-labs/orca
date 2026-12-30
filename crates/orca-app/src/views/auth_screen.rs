@@ -23,7 +23,7 @@ pub enum AuthScreenAction {
     CloseModal,
 }
 
-/// Actions emitted by the TradingView-style startup auto-update splash screen.
+/// Actions emitted by the startup auto-update splash screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupUpdateAction {
     InstallAndRestart,
@@ -157,7 +157,7 @@ fn render_primary_cta(ui: &mut Ui, theme: &OrcaTheme, width: f32, label: &str) -
         theme.accent()
     };
     ui.painter()
-        .rect_filled(cta_rect, CornerRadius::same(6), fill);
+        .rect_filled(cta_rect, CornerRadius::same(10), fill);
     let label_galley = ui.painter().layout_no_wrap(
         label.to_string(),
         FontId::proportional(13.0),
@@ -257,19 +257,19 @@ pub fn render_startup_update_screen(
             Frame::NONE
                 .fill(card_fill)
                 .stroke(card_stroke)
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(28, 26))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::symmetric(28, 28))
                 .show(ui, |ui| {
                     let inner_w = ui.available_width();
                     ui.vertical_centered(|ui| {
                         let (mark_rect, _) =
-                            ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                            ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                         paint_brand_mark_in_rect(ui.painter(), mark_rect, theme);
 
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("ORCA Enterprise")
-                                .size(17.5)
+                                .size(18.0)
                                 .strong()
                                 .color(theme.text()),
                         );
@@ -417,26 +417,26 @@ pub fn render_login_window(
             Frame::NONE
                 .fill(card_fill)
                 .stroke(card_stroke)
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(28, 26))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::symmetric(28, 28))
                 .show(ui, |ui| {
                     let inner_w = ui.available_width();
                     ui.vertical_centered(|ui| {
                         let (mark_rect, _) =
-                            ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                            ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                         paint_brand_mark_in_rect(ui.painter(), mark_rect, theme);
 
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("ORCA Enterprise")
-                                .size(17.5)
+                                .size(18.0)
                                 .strong()
                                 .color(theme.text()),
                         );
                         ui.add_space(3.0);
                         ui.label(
                             RichText::new("Sign in to continue")
-                                .size(12.0)
+                                .size(12.5)
                                 .color(theme.muted()),
                         );
 
@@ -590,8 +590,8 @@ pub fn render_account_modal(
             Frame::NONE
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(24, 20))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::symmetric(24, 22))
                 .show(ui, |ui| {
                     let inner_w = (card_w - 48.0).max(210.0);
                     ui.set_width(inner_w);
@@ -669,16 +669,22 @@ pub fn render_account_modal(
 
                     ui.add_space(12.0);
                     let (pill_bg, pill_fg, pill_lbl) = if ws_connected {
-                        (theme.up_bg(), theme.up(), "● Live feed connected")
+                        (theme.up_bg(), theme.up(), "Live feed connected")
                     } else {
-                        (theme.warn_bg(), theme.warn(), "● Feed standby")
+                        (theme.warn_bg(), theme.warn(), "Feed standby")
                     };
                     Frame::NONE
                         .fill(pill_bg)
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(8, 3))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(pill_lbl).size(11.0).color(pill_fg));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (d_rect, _) =
+                                    ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                                ui.painter().circle_filled(d_rect.center(), 3.0, pill_fg);
+                                ui.label(RichText::new(pill_lbl).size(11.0).color(pill_fg));
+                            });
                         });
 
                     ui.add_space(16.0);
@@ -692,12 +698,13 @@ pub fn render_account_modal(
                         let settings_btn = Button::new(
                             RichText::new("Settings").size(12.0).color(theme.text_2()),
                         )
-                        .fill(theme.bar_2())
+                        .fill(theme.bar())
                         .stroke(Stroke::new(1.0, theme.line()))
-                        .min_size(vec2(88.0, 32.0))
-                        .corner_radius(CornerRadius::same(5));
+                        .min_size(vec2(92.0, 34.0))
+                        .corner_radius(CornerRadius::same(8));
                         if ui
                             .add(settings_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("Open Settings (Ctrl+,)")
                             .clicked()
                         {
@@ -718,9 +725,13 @@ pub fn render_account_modal(
                             )
                             .fill(theme.crit_bg())
                             .stroke(Stroke::new(1.0, theme.down()))
-                            .min_size(vec2(92.0, 32.0))
-                            .corner_radius(CornerRadius::same(5));
-                            if ui.add_enabled(!auth_busy, sign_out_btn).clicked() {
+                            .min_size(vec2(96.0, 34.0))
+                            .corner_radius(CornerRadius::same(8));
+                            if ui
+                                .add_enabled(!auth_busy, sign_out_btn)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 action = Some(AuthScreenAction::SignOut);
                             }
                         });
@@ -744,8 +755,8 @@ pub fn render_help_modal(ctx: &egui::Context, theme: &OrcaTheme) -> bool {
             Frame::NONE
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(24, 20))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::symmetric(24, 22))
                 .show(ui, |ui| {
                     let inner_w = (card_w - 48.0).max(220.0);
                     ui.set_width(inner_w);
@@ -769,7 +780,7 @@ pub fn render_help_modal(ctx: &egui::Context, theme: &OrcaTheme) -> bool {
                         (
                             "SHORTCUTS",
                             &[
-                                ("Ctrl+K", "Open TradingView symbol search"),
+                                ("Ctrl+K", "Open symbol search"),
                                 ("Ctrl+1..9 · F1–F9", "Switch workspace view"),
                                 ("Ctrl+,", "Open Settings"),
                                 ("/ or `", "Focus command bar"),
@@ -789,9 +800,8 @@ pub fn render_help_modal(ctx: &egui::Context, theme: &OrcaTheme) -> bool {
                     ] {
                         ui.label(
                             RichText::new(heading)
-                                .size(9.5)
+                                .size(10.0)
                                 .strong()
-                                .monospace()
                                 .color(theme.muted()),
                         );
                         ui.add_space(6.0);

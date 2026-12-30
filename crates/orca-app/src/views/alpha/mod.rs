@@ -12,5 +12,6 @@ pub mod piascript;
 pub mod screener;
 pub mod sidebar_news;
 pub mod sidebar_watchlist;
+pub(crate) mod sidebar_watchlist_details;
 pub mod split;
 pub mod workspace;

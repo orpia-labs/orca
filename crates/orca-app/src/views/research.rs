@@ -3,7 +3,7 @@ use egui::{Align, ComboBox, CornerRadius, Frame, Layout, Margin, RichText, Strok
 use serde_json::Value;
 
 use crate::theme::OrcaTheme;
-use crate::views::alpha::workspace::{render_code_badge, terminal_button};
+use crate::views::alpha::workspace::terminal_button;
 
 const DEFAULT_BENCHMARKS: [&str; 6] = [
     "BTCUSDT_PERP",
@@ -345,18 +345,16 @@ pub fn render_research_view(
     let mut selected_benchmark_changed = false;
 
     Frame::NONE
-        .fill(theme.bar())
+        .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .inner_margin(Margin::symmetric(8, 5))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                render_code_badge(ui, theme, "RESEARCH", 22.0, theme.accent());
+                ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(
                     RichText::new("PRIVATE RESEARCH & RELATIVE STRENGTH")
-                        .size(11.5)
+                        .size(12.5)
                         .strong()
-                        .monospace()
                         .color(theme.text()),
                 );
 
@@ -440,7 +438,7 @@ pub fn render_research_view(
         Frame::NONE
             .fill(theme.panel())
             .stroke(Stroke::new(1.0, theme.down()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.label(
@@ -456,7 +454,7 @@ pub fn render_research_view(
         Frame::NONE
             .fill(theme.panel())
             .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -524,7 +522,7 @@ pub fn render_research_view(
     Frame::NONE
         .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_min_height(scroll_h);

@@ -451,31 +451,44 @@ impl OrcaApp {
                 if cancel.load(Ordering::SeqCst) {
                     return;
                 }
-                match result {
-                    Ok(page) => {
-                        let now_ms = Utc::now().timestamp_millis();
-                        let computed =
+                let now_ms = Utc::now().timestamp_millis();
+                let mut computed = match result {
+                    Ok(page) => orca_core::daily_change::compute_daily_change_from_wire_bars(
+                        &req_sym, &page.bars, now_ms,
+                    ),
+                    Err(_) => orca_core::daily_change::DailyChangeResult::default(),
+                };
+                if computed.baseline_close.is_none() && !cancel.load(Ordering::SeqCst) {
+                    if let Ok(daily_page) = pia
+                        .get_candles_typed_with_fallback(&req_sym, "1D", Some(5), None)
+                        .await
+                    {
+                        let daily_computed =
                             orca_core::daily_change::compute_daily_change_from_wire_bars(
-                                &req_sym, &page.bars, now_ms,
+                                &req_sym,
+                                &daily_page.bars,
+                                now_ms,
                             );
-                        let ok =
-                            computed.baseline_close.is_some() || computed.spark_closes.len() >= 2;
-                        events.emit(CoreEvent::DailyChangeLoaded {
-                            symbol: req_sym,
-                            baseline_close: computed.baseline_close,
-                            spark_closes: computed.spark_closes,
-                            ok,
-                        });
-                    }
-                    Err(_) => {
-                        events.emit(CoreEvent::DailyChangeLoaded {
-                            symbol: req_sym,
-                            baseline_close: None,
-                            spark_closes: Vec::new(),
-                            ok: false,
-                        });
+                        if daily_computed.baseline_close.is_some() {
+                            computed.baseline_close = daily_computed.baseline_close;
+                        }
+                        if computed.spark_closes.len() < 2
+                            && daily_computed.spark_closes.len() >= 2
+                        {
+                            computed.spark_closes = daily_computed.spark_closes;
+                        }
                     }
                 }
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let ok = computed.baseline_close.is_some() || computed.spark_closes.len() >= 2;
+                events.emit(CoreEvent::DailyChangeLoaded {
+                    symbol: req_sym,
+                    baseline_close: computed.baseline_close,
+                    spark_closes: computed.spark_closes,
+                    ok,
+                });
             });
             if spawned.is_none() {
                 self.daily_change_in_flight.remove(&symbol);

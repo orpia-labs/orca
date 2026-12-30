@@ -51,7 +51,7 @@ fn segmented_tab(ui: &mut egui::Ui, theme: &OrcaTheme, label: &str, width: f32, 
             Color32::TRANSPARENT
         },
     ))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(width, 22.0));
     ui.add(btn).clicked()
 }
@@ -70,7 +70,7 @@ fn mini_action_btn(ui: &mut egui::Ui, theme: &OrcaTheme, label: &str, enabled: b
     )
     .fill(theme.bar_2())
     .stroke(Stroke::new(1.0, theme.line_2()))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(38.0, 18.0));
     ui.add_enabled(enabled, btn).clicked()
 }
@@ -153,7 +153,7 @@ pub fn render_alpha_news_sidebar(
                     Color32::TRANSPARENT
                 })
                 .stroke(Stroke::new(1.0, theme.line_2()))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .min_size(vec2(34.0, 18.0));
                 if ui.add(btn).clicked() {
                     *symbol_only = is_sym;
@@ -244,7 +244,7 @@ pub fn render_alpha_news_sidebar(
                                         Frame::NONE
                                             .fill(theme.down_bg())
                                             .stroke(Stroke::new(1.0, theme.down().gamma_multiply(0.6)))
-                                            .corner_radius(CornerRadius::same(2))
+                                            .corner_radius(CornerRadius::same(6))
                                             .inner_margin(Margin::symmetric(3, 0))
                                             .show(ui, |ui| {
                                                 ui.label(
@@ -267,7 +267,7 @@ pub fn render_alpha_news_sidebar(
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::new(1.0, theme.line_2()))
-                                        .corner_radius(CornerRadius::same(2))
+                                        .corner_radius(CornerRadius::same(6))
                                         .min_size(vec2(26.0, 15.0));
                                         if ui
                                             .add(ext)
@@ -348,7 +348,7 @@ pub fn render_alpha_news_sidebar(
                     Frame::NONE
                         .fill(theme.bg())
                         .stroke(Stroke::new(1.0, theme.line_2()))
-                        .corner_radius(CornerRadius::same(2))
+                        .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(7, 6))
                         .show(ui, |ui| {
                             let card_w = ui.available_width().max(120.0);

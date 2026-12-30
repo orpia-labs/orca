@@ -240,7 +240,7 @@ fn render_market_badge(ui: &mut egui::Ui, theme: &OrcaTheme, tag: &str) {
     Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(3, 0))
         .show(ui, |ui| {
             ui.label(RichText::new(tag).size(8.0).strong().monospace().color(fg));
@@ -649,7 +649,7 @@ pub fn render_watchlist_panel(
                                         theme.line_2()
                                     },
                                 ))
-                                .corner_radius(CornerRadius::same(2))
+                                .corner_radius(CornerRadius::same(6))
                                 .min_size(egui::vec2(20.0, 16.0));
                                 ui.add(btn).clicked()
                             };
@@ -699,7 +699,7 @@ pub fn render_watchlist_panel(
                             )
                             .fill(theme.panel())
                             .stroke(Stroke::new(1.0, theme.line_2()))
-                            .corner_radius(CornerRadius::same(2)),
+                            .corner_radius(CornerRadius::same(6)),
                         )
                         .on_hover_text("Manage watchlist groups");
                     egui::Popup::menu(&plus_resp).show(|ui| {

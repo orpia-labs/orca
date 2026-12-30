@@ -1,6 +1,8 @@
 use egui::Context;
 
-use super::{render_econ_intelligence_view, EconDeskState};
+use super::{
+    render_econ_intelligence_view, EconAnalyticsTab, EconDeskState, EconTab, SeriesTransform,
+};
 use crate::theme::{OrcaTheme, ThemePreference};
 
 #[test]
@@ -80,17 +82,18 @@ fn snapshot(rows: Vec<super::EnergyRecord>) -> EconDeskState {
     state
 }
 
-fn frame(
+fn frame_h(
     ctx: &Context,
     state: &mut EconDeskState,
     theme: &OrcaTheme,
     width: f32,
+    height: f32,
     events: Vec<egui::Event>,
 ) -> Vec<(String, egui::Rect)> {
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(width, 900.),
+            egui::vec2(width, height),
         )),
         events,
         ..Default::default()
@@ -112,62 +115,23 @@ fn frame(
     labels
 }
 
-#[test]
-fn econ_overview_includes_later_series_and_latest_week_in_bounds() {
-    let mut rows: Vec<_> = (0..14)
-        .rev()
-        .map(|i| inventory("WCESTUS1", i, 400000. + i as f64 * 1000.))
-        .collect();
-    rows.push(inventory("WCSSTUS1", 13, 100000.));
-    let mut state = snapshot(rows);
-    state.seed_test_observations();
-    for width in [1280., 960., 820., 390.] {
-        let ctx = Context::default();
-        let theme = OrcaTheme::default();
-        let labels = frame(&ctx, &mut state, &theme, width, vec![]);
-        for (label, rect) in &labels {
-            assert!(
-                rect.left() >= -1. && rect.right() <= width + 1.,
-                "{width}: {label} {rect:?}"
-            );
-        }
-        let text = labels
-            .iter()
-            .map(|(s, _)| s.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        for expected in ["WCSSTUS1", "413.000", "+1.000", "401.000", "407.000"] {
-            assert!(
-                text.contains(expected),
-                "{width}: missing {expected}: {text}"
-            );
-        }
-        if width >= 960. {
-            let x = |label: &str| labels.iter().find(|(s, _)| s == label).unwrap().1.left();
-            assert!(x("DETAIL SERI") > x("WCSSTUS1") + 300.);
-            assert!(text.contains("IDN"));
-        } else {
-            assert!(text.contains("IDN"));
-            let y = |label: &str| labels.iter().find(|(s, _)| s == label).unwrap().1.top();
-            assert!(y("DETAIL SERI") > y("IDN"));
-        }
-    }
-}
-
-fn click(
+fn frame(
     ctx: &Context,
     state: &mut EconDeskState,
     theme: &OrcaTheme,
     width: f32,
-    label: &str,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    frame_h(ctx, state, theme, width, 900.0, events)
+}
+
+fn click_pos(
+    ctx: &Context,
+    state: &mut EconDeskState,
+    theme: &OrcaTheme,
+    width: f32,
+    pos: egui::Pos2,
 ) -> String {
-    let labels = frame(ctx, state, theme, width, vec![]);
-    let pos = labels
-        .iter()
-        .find(|(s, _)| s == label)
-        .unwrap_or_else(|| panic!("Missing {label}: {labels:?}"))
-        .1
-        .center();
     for pressed in [true, false] {
         frame(
             ctx,
@@ -192,6 +156,184 @@ fn click(
         .join(" ")
 }
 
+fn click(
+    ctx: &Context,
+    state: &mut EconDeskState,
+    theme: &OrcaTheme,
+    width: f32,
+    label: &str,
+) -> String {
+    let labels = frame(ctx, state, theme, width, vec![]);
+    let pos = labels
+        .iter()
+        .find(|(s, _)| s == label)
+        .unwrap_or_else(|| panic!("Missing {label}: {labels:?}"))
+        .1
+        .center();
+    click_pos(ctx, state, theme, width, pos)
+}
+
+#[test]
+fn econ_overview_includes_later_series_and_latest_week_in_bounds() {
+    let mut rows: Vec<_> = (0..14)
+        .rev()
+        .map(|i| inventory("WCESTUS1", i, 400000. + i as f64 * 1000.))
+        .collect();
+    rows.push(inventory("WCSSTUS1", 13, 100000.));
+    let mut state = snapshot(rows);
+    state.seed_test_observations();
+
+    for width in [1280., 960., 820., 390.] {
+        let ctx = Context::default();
+        let theme = OrcaTheme::default();
+
+        // Macro tab (default)
+        state.active_tab = EconTab::Macro;
+        let macro_labels = frame_h(&ctx, &mut state, &theme, width, 1200., vec![]);
+        for (label, rect) in &macro_labels {
+            if label.is_empty() {
+                continue;
+            }
+            assert!(
+                rect.left() >= -1. && rect.right() <= width + 1.,
+                "Macro {width}: {label} {rect:?}"
+            );
+        }
+        let macro_text = macro_labels
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        for expected in ["GDP (current US$)", "IDN", "USA"] {
+            assert!(
+                macro_text.contains(expected),
+                "Macro {width}: missing {expected}: {macro_text}"
+            );
+        }
+        if width == 1280. {
+            for (label, rect) in &macro_labels {
+                if label.starts_with("CAGR ") || label.starts_with("Max DD ") {
+                    assert!(
+                        rect.height() < 24.0,
+                        "Macro 1280: vertical char wrapping on {label:?}: {rect:?}"
+                    );
+                }
+            }
+            let raw_top = macro_labels
+                .iter()
+                .find(|(s, _)| s == "Raw latest")
+                .expect("missing Raw latest label")
+                .1
+                .top();
+            let cagr_top = macro_labels
+                .iter()
+                .find(|(s, _)| s.starts_with("CAGR "))
+                .expect("missing CAGR label")
+                .1
+                .top();
+            assert!(
+                cagr_top > raw_top,
+                "Macro 1280: expected CAGR ({cagr_top}) below Raw latest ({raw_top})"
+            );
+            let countries_top = macro_labels
+                .iter()
+                .find(|(s, _)| s == "Countries")
+                .expect("missing Countries label")
+                .1
+                .top();
+            for ind_name in [
+                "GDP (current US$)",
+                "GDP growth (annual %)",
+                "GDP per capita (current US$)",
+                "Inflation, consumer prices (annual %)",
+            ] {
+                let ind_rect = macro_labels
+                    .iter()
+                    .find(|(s, _)| s == ind_name)
+                    .unwrap_or_else(|| panic!("Macro 1280: missing indicator {ind_name:?}"))
+                    .1;
+                if ind_name == "Inflation, consumer prices (annual %)" {
+                    assert!(
+                        ind_rect.bottom() < countries_top,
+                        "Macro 1280: expected {ind_name:?} ({ind_rect:?}) above Countries ({countries_top})"
+                    );
+                }
+            }
+        }
+
+        // Energy tab
+        state.active_tab = EconTab::Energy;
+        let energy_labels = frame_h(&ctx, &mut state, &theme, width, 1400., vec![]);
+        for (label, rect) in &energy_labels {
+            if label.is_empty() {
+                continue;
+            }
+            assert!(
+                rect.left() >= -1. && rect.right() <= width + 1.,
+                "Energy {width}: {label} {rect:?}"
+            );
+        }
+        let energy_text = energy_labels
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        for expected in ["WCSSTUS1", "413.000", "+1.000", "401.000", "407.000"] {
+            assert!(
+                energy_text.contains(expected),
+                "Energy {width}: missing {expected}: {energy_text}"
+            );
+        }
+        if width >= 960. {
+            let x = |label: &str| {
+                energy_labels
+                    .iter()
+                    .find(|(s, _)| s == label)
+                    .unwrap()
+                    .1
+                    .left()
+            };
+            assert!(
+                x("Average") > x("WCSSTUS1") + 300.,
+                "Energy {width}: expected detail pane to right of watchlist"
+            );
+            if width == 1280. {
+                let hdr_rect = energy_labels
+                    .iter()
+                    .find(|(s, _)| s == "Average")
+                    .unwrap()
+                    .1;
+                let val_rect = energy_labels
+                    .iter()
+                    .find(|(s, _)| s == "407.000")
+                    .unwrap()
+                    .1;
+                assert!(
+                    val_rect.top() > hdr_rect.top(),
+                    "Energy 1280: expected 407.000 ({val_rect:?}) below Average ({hdr_rect:?})"
+                );
+                assert!(
+                    val_rect.height() < 24.0,
+                    "Energy 1280: unexpected tall wrap on 407.000 ({val_rect:?})"
+                );
+            }
+        } else {
+            let y = |label: &str| {
+                energy_labels
+                    .iter()
+                    .find(|(s, _)| s == label)
+                    .unwrap()
+                    .1
+                    .top()
+            };
+            assert!(
+                y("Average") > y("WCSSTUS1"),
+                "Energy {width}: expected detail pane stacked below watchlist"
+            );
+        }
+    }
+}
+
 #[test]
 fn econ_monitor_clicks_switch_history_and_scope_without_losing_selection() {
     use crate::theme::DarkSurface;
@@ -211,16 +353,34 @@ fn econ_monitor_clicks_switch_history_and_scope_without_losing_selection() {
             inventory("WCSSTUS1", 1, 90000.),
         ]);
         state.seed_test_observations();
-        let mut tap = |label| click(&ctx, &mut state, &theme, width, label);
-        assert!(tap("TABEL").contains("2025-01-03"));
-        assert!(tap("GRAFIK").contains("DELTA 1W"));
-        tap("AVG");
-        assert!(tap("SPR 18.0%").contains("Cadangan strategis SPR"));
-        assert!(tap("Non-SPR 82.0%").contains("Minyak mentah AS, non-SPR"));
-        assert!(tap("WCRSTUS1").contains("Minyak mentah AS, total"));
-        tap("IDN");
+
+        // Macro tab interactions: isolate IDN via snapshot row (second "IDN" label)
+        let macro_labels = frame_h(&ctx, &mut state, &theme, width, 1200., vec![]);
+        let snap_idn = macro_labels
+            .iter()
+            .filter(|(s, _)| s == "IDN")
+            .nth(1)
+            .unwrap_or_else(|| panic!("Missing snapshot IDN at {width}"))
+            .1
+            .center();
+        click_pos(&ctx, &mut state, &theme, width, snap_idn);
         assert!(state.hidden_countries.contains("USA"));
         assert!(!state.hidden_countries.contains("IDN"));
+
+        click(&ctx, &mut state, &theme, width, "SMA(3)");
+        assert_eq!(state.transform, SeriesTransform::Sma3);
+
+        // Switch to Energy tab
+        click(&ctx, &mut state, &theme, width, "Energy");
+        assert_eq!(state.active_tab, EconTab::Energy);
+
+        let mut tap = |label| click(&ctx, &mut state, &theme, width, label);
+        assert!(tap("Table").contains("2025-01-03"));
+        assert!(tap("Chart").contains("DELTA 1W"));
+        tap("Avg");
+        assert!(tap("SPR 18.0%").contains("US Strategic Petroleum Reserve"));
+        assert!(tap("Non-SPR 82.0%").contains("US Crude Oil (ex-SPR)"));
+        assert!(tap("WCRSTUS1").contains("US Crude Oil (Total)"));
     }
 }
 
@@ -233,19 +393,20 @@ fn econ_history_does_not_invent_missing_weeks_or_zero_base_percentages() {
         inventory("WCSSTUS1", 2, 1000.),
         inventory("WCRSTUS1", 3, 10000.),
     ]);
+    state.active_tab = EconTab::Energy;
     let text = click(
         &Context::default(),
         &mut state,
         &OrcaTheme::default(),
         1280.,
-        "TABEL",
+        "Table",
     );
     assert!(text.contains("+3.000"));
     assert!(!text.contains("+6.000") && !text.contains("inf%") && !text.contains("SPR 10.0%"));
 }
 
 #[test]
-fn econ_dashboard_renders_all_sections_in_one_scroll_without_navigation() {
+fn econ_tabs_navigate_all_workspaces_within_bounds() {
     let mut state = snapshot(
         (0..13)
             .map(|week| inventory("WCESTUS1", week, 400000. + week as f64))
@@ -262,50 +423,112 @@ fn econ_dashboard_renders_all_sections_in_one_scroll_without_navigation() {
         })
         .collect();
     state.seed_test_observations();
+
+    let views: Vec<(EconTab, Option<EconAnalyticsTab>, &[&str])> = vec![
+        (
+            EconTab::Macro,
+            None,
+            &["SMA(3)", "GDP (current US$)", "Country Summary"],
+        ),
+        (EconTab::Energy, None, &["WCESTUS1", "US Crude Oil (ex-SPR)"]),
+        (
+            EconTab::Commodities,
+            None,
+            &["Strategic Minerals", "Indonesia Market Prices"],
+        ),
+        (
+            EconTab::Analytics,
+            Some(EconAnalyticsTab::Anomalies),
+            &["Statistical Anomalies", "Point-in-Time Explorer"],
+        ),
+        (
+            EconTab::Analytics,
+            Some(EconAnalyticsTab::Simulator),
+            &["Scenario Controls", "Simulated Transmission Cascade"],
+        ),
+        (
+            EconTab::Analytics,
+            Some(EconAnalyticsTab::Regional),
+            &["REGION14", "World Bank PPI"],
+        ),
+        (
+            EconTab::Analytics,
+            Some(EconAnalyticsTab::Corporate),
+            &["Legal Entities", "Parent-Child Relationships"],
+        ),
+        (
+            EconTab::Sources,
+            None,
+            &["Data Sources & Coverage", "Providers, Licenses & Delays"],
+        ),
+    ];
+
     for width in [1280., 820., 390.] {
         let ctx = Context::default();
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, 6500.),
-            )),
-            ..Default::default()
-        };
-        let out = ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                render_econ_intelligence_view(ui, &OrcaTheme::default(), &mut state);
-            });
-        });
-        let mut text = String::new();
-        let shapes = out.shapes.clone();
-        out.drop_without_applying_deltas();
-        for shape in &shapes {
-            if let egui::Shape::Text(t) = &shape.shape {
-                let rect = t.visual_bounding_rect();
+        let theme = OrcaTheme::default();
+        for (tab, sub, expected_items) in &views {
+            state.active_tab = *tab;
+            if let Some(a) = sub {
+                state.analytics_tab = *a;
+            }
+            let labels = frame_h(&ctx, &mut state, &theme, width, 2400., vec![]);
+            let mut text = String::new();
+            for (label, rect) in &labels {
+                if label.is_empty() {
+                    continue;
+                }
                 assert!(
                     rect.left() >= -1. && rect.right() <= width + 1.,
-                    "{width}: {} {rect:?}",
-                    t.galley.text()
+                    "Tab {tab:?}/{sub:?} {width}: {label} {rect:?}"
                 );
-                text.push_str(t.galley.text());
+                text.push_str(label);
+                text.push(' ');
+            }
+            for item in *expected_items {
+                assert!(
+                    text.contains(item),
+                    "Tab {tab:?}/{sub:?} {width}: missing {item}"
+                );
             }
         }
-        for name in [
-            "WCESTUS1",
-            "REGION14",
-            "400012",
-            "SMA(3)",
-            "STRATEGIC MINERALS",
-            "CORPORATE INTELLIGENCE",
-            "INDONESIA MARKET PRICES",
-            "ANOMALY DETECTION",
-            "CONTAGION SIMULATOR",
-            "BLACK MARBLE",
-            "WORLD BANK PPI",
-            "DATA PROVIDERS",
-        ] {
-            assert!(text.contains(name), "missing {name} at {width}");
+
+        // Verify Raw Log inside Energy tab exposes last observation 400012 (tall viewport avoids 390px fold clipping)
+        state.active_tab = EconTab::Energy;
+        let pre_labels = frame_h(&ctx, &mut state, &theme, width, 2400., vec![]);
+        let raw_btn_pos = pre_labels
+            .iter()
+            .find(|(s, _)| s == "Raw Log")
+            .unwrap_or_else(|| panic!("Energy {width}: missing Raw Log button"))
+            .1
+            .center();
+        for pressed in [true, false] {
+            frame_h(
+                &ctx,
+                &mut state,
+                &theme,
+                width,
+                2400.,
+                vec![
+                    egui::Event::PointerMoved(raw_btn_pos),
+                    egui::Event::PointerButton {
+                        pos: raw_btn_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
         }
+        let raw_text = frame_h(&ctx, &mut state, &theme, width, 2400., vec![])
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            raw_text.contains("400012"),
+            "Energy Raw Log {width}: missing 400012"
+        );
+        click(&ctx, &mut state, &theme, width, "Chart");
     }
 }
 
@@ -316,30 +539,37 @@ fn econ_wheel_over_native_chart_reaches_last_observation_on_page() {
             .map(|week| inventory("WCESTUS1", week, 400000. + week as f64))
             .collect(),
     );
+    state.active_tab = EconTab::Energy;
     state.seed_test_observations();
     let theme = OrcaTheme::default();
     let ctx = Context::default();
     theme.apply_to_egui(&ctx);
-    let pos = egui::pos2(940., 350.);
-    let mut labels = frame(
+    let viewport_h = 560.0;
+    let pos = egui::pos2(860., 350.);
+    let mut labels = frame_h(
         &ctx,
         &mut state,
         &theme,
         1280.,
+        viewport_h,
         vec![egui::Event::PointerMoved(pos)],
     );
-    let last = |labels: &[(String, egui::Rect)]| {
+    let bottom_visible = |labels: &[(String, egui::Rect)]| {
         labels
             .iter()
-            .any(|(s, r)| s.contains("400012") && r.bottom() < 900. && r.top() > 0.)
+            .any(|(s, r)| s.contains("Test fixture") && r.bottom() < viewport_h && r.top() > 0.)
     };
-    assert!(!last(&labels));
+    assert!(
+        !bottom_visible(&labels),
+        "expected attribution to start below fold"
+    );
     for _ in 0..12 {
-        labels = frame(
+        labels = frame_h(
             &ctx,
             &mut state,
             &theme,
             1280.,
+            viewport_h,
             vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0., -240.),
@@ -348,12 +578,15 @@ fn econ_wheel_over_native_chart_reaches_last_observation_on_page() {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        if last(&labels) {
+        if bottom_visible(&labels) {
             break;
         }
     }
-    assert!(last(&labels), "bottom EIA row unreachable");
-    assert!(labels.iter().any(|(s, r)| s == "SYNC" && r.top() > 0.));
+    assert!(
+        bottom_visible(&labels),
+        "bottom Energy chart attribution unreachable via wheel over LevelChart"
+    );
+    assert!(labels.iter().any(|(s, r)| s == "Sync" && r.top() > 0.));
 }
 
 #[test]
@@ -365,7 +598,7 @@ fn econ_raw_stats_use_elapsed_years_for_sparse_history_and_label_the_basis() {
     let mut end = state.observations[2].clone();
     end.value = Some(121.);
     state.observations = std::sync::Arc::new(vec![start, end]);
-    state.transform = super::SeriesTransform::Rebase100;
+    state.transform = SeriesTransform::Rebase100;
     let ctx = Context::default();
     let out = ctx.run_ui(egui::RawInput::default(), |ui| {
         super::series_chart::render(ui, &OrcaTheme::default(), &mut state, &mut vec![]);
@@ -381,7 +614,7 @@ fn econ_raw_stats_use_elapsed_years_for_sparse_history_and_label_the_basis() {
         .join(" ");
     out.drop_without_applying_deltas();
     assert!(labels.contains("CAGR +10.0%"), "{labels}");
-    assert!(labels.contains("RAW"));
+    assert!(labels.contains("Raw"));
     assert!(labels.contains("Raw latest"));
 }
 
@@ -395,26 +628,34 @@ fn econ_dashboard_renders_cleanly_dark_and_light() {
             state.seed_test_observations();
             for offline in [true, false] {
                 state.offline_mode = offline;
-                let ctx = Context::default();
-                let mut raw = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(w, h),
-                    )),
-                    ..Default::default()
-                };
-                let _ = &mut raw;
-                let out = ctx.run_ui(raw, |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let _ = render_econ_intelligence_view(ui, &theme, &mut state);
+                for tab in [
+                    EconTab::Macro,
+                    EconTab::Energy,
+                    EconTab::Commodities,
+                    EconTab::Analytics,
+                    EconTab::Sources,
+                ] {
+                    state.active_tab = tab;
+                    let ctx = Context::default();
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(w, h),
+                        )),
+                        ..Default::default()
+                    };
+                    let out = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = render_econ_intelligence_view(ui, &theme, &mut state);
+                        });
                     });
-                });
-                let mut textures = out.textures_delta;
-                textures.clear();
-                assert!(
-                    !out.shapes.is_empty(),
-                    "empty frame for {pref:?}, offline={offline}"
-                );
+                    let mut textures = out.textures_delta;
+                    textures.clear();
+                    assert!(
+                        !out.shapes.is_empty(),
+                        "empty frame for {pref:?}, offline={offline}, tab={tab:?}"
+                    );
+                }
             }
         }
     }

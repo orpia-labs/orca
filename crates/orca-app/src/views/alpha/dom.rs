@@ -315,7 +315,7 @@ pub fn render_dom_ladder_panel(
         Frame::NONE
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, feed_col.gamma_multiply(0.55)))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.label(RichText::new(feed_lbl).size(8.5).strong().monospace().color(feed_col));
@@ -340,7 +340,7 @@ pub fn render_dom_ladder_panel(
         Frame::NONE
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, theme.line_2()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.set_min_width(inner_frame_w);
@@ -386,7 +386,7 @@ pub fn render_dom_ladder_panel(
     Frame::NONE
         .fill(theme.bg())
         .stroke(Stroke::new(1.0, theme.line_2()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(6, 5))
         .show(ui, |ui| {
             ui.set_min_width(inner_frame_w);
@@ -418,7 +418,7 @@ pub fn render_dom_ladder_panel(
                         1.0,
                         if active { theme.accent_dim() } else { theme.line_2() },
                     ))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .min_size(egui::vec2(preset_w, 20.0));
                     if ui.add(btn).clicked() {
                         state.quantity_input = preset.to_string();
@@ -473,7 +473,7 @@ pub fn render_dom_ladder_panel(
                         .color(theme.bg()),
                 )
                 .fill(theme.up())
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .min_size(egui::vec2(buy_w, 24.0));
                 if ui.add_enabled(qty_ok.is_some(), buy_btn).clicked() {
                     if let Some(qty) = qty_ok {
@@ -500,7 +500,7 @@ pub fn render_dom_ladder_panel(
                         .color(theme.bg()),
                 )
                 .fill(theme.down())
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .min_size(egui::vec2(sell_w, 24.0));
                 if ui.add_enabled(qty_ok.is_some(), sell_btn).clicked() {
                     if let Some(qty) = qty_ok {
@@ -538,7 +538,7 @@ pub fn render_dom_ladder_panel(
                 )
                 .fill(theme.bar_2())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .min_size(egui::vec2(flat_w, 24.0));
                 if ui
                     .add_enabled(sym_open_count > 0, flat_btn)
@@ -821,7 +821,7 @@ pub fn render_dom_ladder_panel(
         Frame::NONE
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(5, 4))
             .show(ui, |ui| {
                 ui.set_max_width(inner_frame_w);

@@ -5,7 +5,7 @@ use orca_core::market_ipc::MarketTick;
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
 use crate::views::alpha::alerts::AlertDirection;
-use crate::views::alpha::workspace::{render_code_badge, terminal_button};
+use crate::views::alpha::workspace::terminal_button;
 use crate::views::monitor::models::NewsWireItem;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,22 +96,32 @@ pub fn render_instrument_inspector(
 
     // Header
     Frame::NONE
-        .fill(theme.bar())
+        .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .inner_margin(Margin::symmetric(8, 6))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                render_code_badge(ui, theme, "LINK A", 20.0, theme.accent());
+                ui.spacing_mut().item_spacing.x = 8.0;
+                Frame::NONE
+                    .fill(theme.brand_blue_tint())
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(7, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("LINK A")
+                                .size(9.5)
+                                .strong()
+                                .color(theme.s1()),
+                        );
+                    });
                 ui.label(
                     RichText::new(if clean_sym.is_empty() {
                         "—"
                     } else {
                         clean_sym
                     })
-                    .size(12.0)
+                    .size(13.0)
                     .strong()
-                    .monospace()
                     .color(theme.text()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -136,18 +146,14 @@ pub fn render_instrument_inspector(
                     ui.spacing_mut().item_spacing.y = 8.0;
 
                     // Live Quote card
-                    Frame::NONE
-                        .fill(theme.panel())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::same(8))
+                    crate::theme::card_frame(theme)
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new("LIVE QUOTE")
                                     .size(10.0)
                                     .strong()
-                                    .monospace()
-                                    .color(theme.accent()),
+                                    .color(theme.muted()),
                             );
                             ui.add_space(4.0);
                             let bid = tick.and_then(|t| t.bid);
@@ -209,18 +215,14 @@ pub fn render_instrument_inspector(
                         });
 
                     // Metadata facts card
-                    Frame::NONE
-                        .fill(theme.panel())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::same(8))
+                    crate::theme::card_frame(theme)
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new("INSTRUMENT PROFILE")
                                     .size(10.0)
                                     .strong()
-                                    .monospace()
-                                    .color(theme.accent()),
+                                    .color(theme.muted()),
                             );
                             ui.add_space(4.0);
                             egui::Grid::new("inspector_facts_grid")
@@ -264,18 +266,14 @@ pub fn render_instrument_inspector(
                         });
 
                     // Alerts card
-                    Frame::NONE
-                        .fill(theme.panel())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::same(8))
+                    crate::theme::card_frame(theme)
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("PRICE ALERTS")
-                                    .size(10.0)
+                                RichText::new("Price Alerts")
+                                    .size(11.0)
                                     .strong()
-                                    .monospace()
-                                    .color(theme.accent()),
+                                    .color(theme.text()),
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -368,23 +366,19 @@ pub fn render_instrument_inspector(
                         });
 
                     // Related headlines card
-                    Frame::NONE
-                        .fill(theme.panel())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::same(8))
+                    crate::theme::card_frame(theme)
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             let (items, symbol_matched) = related_news_for_symbol(clean_sym, news);
                             ui.label(
                                 RichText::new(if symbol_matched {
-                                    "RELATED HEADLINES"
+                                    "Related Headlines"
                                 } else {
-                                    "LATEST WIRE HEADLINES"
+                                    "Latest Wire Headlines"
                                 })
-                                .size(10.0)
+                                .size(11.0)
                                 .strong()
-                                .monospace()
-                                .color(theme.accent()),
+                                .color(theme.text()),
                             );
                             ui.add_space(4.0);
                             if items.is_empty() {

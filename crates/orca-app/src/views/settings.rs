@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::theme::{DarkSurface, OrcaTheme, ResolvedTheme, ThemePreference};
-use crate::views::alpha::workspace::render_code_badge;
 
 pub const AUDIO_CONFIG_KEY: &str = "orca_audio_config_v1";
 pub const NEWS_LOCALE_KEY: &str = "orca_news_locale_v1";
@@ -196,13 +195,13 @@ pub fn render_progress_bar(
     let width = ui.available_width().max(120.0);
     let (track_rect, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
     ui.painter()
-        .rect_filled(track_rect, CornerRadius::same(2), theme.line_2());
+        .rect_filled(track_rect, CornerRadius::same(6), theme.line_2());
     if let Some(frac) = fraction {
         let fill_w = (track_rect.width() * frac.clamp(0.0, 1.0)).max(2.0);
         let fill_rect =
             egui::Rect::from_min_size(track_rect.min, vec2(fill_w, track_rect.height()));
         ui.painter()
-            .rect_filled(fill_rect, CornerRadius::same(2), theme.accent());
+            .rect_filled(fill_rect, CornerRadius::same(6), theme.accent());
     }
     ui.add_space(4.0);
     ui.label(
@@ -574,7 +573,7 @@ fn header_tag(ui: &mut egui::Ui, label: &str, fg: Color32) {
     Frame::NONE
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::new(1.0, fg.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| {
             ui.label(
@@ -599,7 +598,7 @@ fn panel_card(
     Frame::NONE
         .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(10))
         .show(ui, |ui| {
             let w = ui.available_width().max(1.0);
             ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -607,13 +606,11 @@ fn panel_card(
                 ui.set_max_width(w);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-                let hdr_h = 24.0;
+                let hdr_h = 26.0;
                 let (hdr_rect, _) = ui.allocate_exact_size(vec2(w, hdr_h), Sense::hover());
-                ui.painter()
-                    .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
                 ui.painter().line_segment(
                     [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-                    Stroke::new(1.0, theme.line()),
+                    Stroke::new(1.0, theme.line_2()),
                 );
 
                 let mut hdr_ui = ui.new_child(
@@ -624,12 +621,11 @@ fn panel_card(
                 );
                 hdr_ui.set_clip_rect(hdr_rect.intersect(ui.clip_rect()));
                 hdr_ui.spacing_mut().item_spacing.x = 8.0;
-                render_code_badge(&mut hdr_ui, theme, code, hdr_h, theme.accent());
+                hdr_ui.add_space(12.0);
                 hdr_ui.label(
                     RichText::new(title)
-                        .size(10.5)
+                        .size(12.5)
                         .strong()
-                        .monospace()
                         .color(theme.text()),
                 );
                 if let Some((tag_txt, tag_fg)) = badge {
@@ -738,7 +734,7 @@ fn kbtn<'a>(theme: &OrcaTheme, label: &'a str) -> Button<'a> {
     )
     .fill(theme.bar())
     .stroke(Stroke::new(1.0, theme.line()))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(34.0, 21.0))
 }
 
@@ -752,7 +748,7 @@ fn kbtn_primary<'a>(theme: &OrcaTheme, label: &'a str) -> Button<'a> {
     )
     .fill(theme.accent())
     .stroke(Stroke::new(1.0, theme.accent()))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(38.0, 21.0))
 }
 
@@ -767,7 +763,7 @@ fn kbtn_toggle<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a
         )
         .fill(theme.sel())
         .stroke(Stroke::new(1.0, theme.accent_dim()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .min_size(vec2(34.0, 21.0))
     } else {
         kbtn(theme, label)
@@ -786,7 +782,7 @@ fn seg_group(
     Frame::NONE
         .fill(theme.line())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -837,7 +833,7 @@ fn styled_input(
     Frame::NONE
         .fill(theme.bg())
         .stroke(Stroke::new(1.0, stroke_col))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(7, 4))
         .show(ui, |ui| {
             let w = ui.available_width().max(1.0);
@@ -880,7 +876,7 @@ pub fn render_settings_view(
     let bar_w = ui.available_width().max(1.0);
     let (bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, bar_h), Sense::hover());
     ui.painter()
-        .rect_filled(bar_rect, CornerRadius::ZERO, theme.bar());
+        .rect_filled(bar_rect, CornerRadius::ZERO, theme.panel());
     ui.painter().line_segment(
         [bar_rect.left_bottom(), bar_rect.right_bottom()],
         Stroke::new(1.0, theme.line()),
@@ -893,21 +889,18 @@ pub fn render_settings_view(
     );
     bar_ui.set_clip_rect(bar_rect.intersect(ui.clip_rect()));
     bar_ui.spacing_mut().item_spacing.x = 8.0;
-    bar_ui.add_space(6.0);
-    render_code_badge(&mut bar_ui, theme, "SET", 22.0, theme.accent());
+    bar_ui.add_space(12.0);
     bar_ui.label(
-        RichText::new("TERMINAL CONFIGURATION & PREFERENCES")
-            .size(11.5)
+        RichText::new("Settings & Preferences")
+            .size(13.0)
             .strong()
-            .monospace()
             .color(theme.text()),
     );
     bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         ui.label(
-            RichText::new("FUNCTION: SET <GO> · TABULAR MATRIX")
-                .size(10.0)
-                .monospace()
+            RichText::new("Appearance · Accounts · Alerts")
+                .size(10.5)
                 .color(theme.muted()),
         );
     });
@@ -1589,7 +1582,7 @@ fn render_reset_vault_controls(
     Frame::NONE
         .fill(theme.crit_bg())
         .stroke(Stroke::new(1.0, theme.down()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             let w = ui.available_width().max(1.0);
@@ -1614,7 +1607,7 @@ fn render_reset_vault_controls(
                 )
                 .fill(theme.down())
                 .stroke(Stroke::new(1.0, theme.down()))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .min_size(vec2(38.0, 21.0));
                 if ui.add_enabled(!state.vault_busy, confirm_btn).clicked() {
                     state.reset_vault_confirm = false;
@@ -2008,7 +2001,7 @@ fn render_cloud_sync_and_vault_card(
                         Frame::NONE
                             .fill(theme.bar_2())
                             .stroke(Stroke::new(1.0, theme.line_2()))
-                            .corner_radius(CornerRadius::same(2))
+                            .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 let w = ui.available_width().max(1.0);
@@ -2399,7 +2392,7 @@ fn render_column_two(
                     Frame::NONE
                         .fill(theme.code_bg())
                         .stroke(Stroke::new(1.0, theme.line()))
-                        .corner_radius(CornerRadius::same(2))
+                        .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(8, 2))
                         .show(ui, |ui| {
                             ui.label(

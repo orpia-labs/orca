@@ -584,7 +584,7 @@ pub fn render_market_map_panel(
                 )
                 .fill(theme.bg())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(2));
+                .corner_radius(CornerRadius::same(6));
                 if ui.add(heat_btn).clicked() {
                     act = Some(HeatmapPanelAction::OpenFullHeatmap);
                 }
