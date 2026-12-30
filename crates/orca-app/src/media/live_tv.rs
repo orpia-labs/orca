@@ -1369,7 +1369,7 @@ impl LiveTvPlayer {
             } else {
                 theme.bar()
             })
-            .corner_radius(CornerRadius::same(2));
+            .corner_radius(CornerRadius::same(6));
         if hdr_ui.add(url_btn).clicked() {
             self.show_custom_input = !self.show_custom_input;
         }
@@ -1386,7 +1386,7 @@ impl LiveTvPlayer {
                 }),
         )
         .fill(theme.bar())
-        .corner_radius(CornerRadius::same(2));
+        .corner_radius(CornerRadius::same(6));
         if hdr_ui.add(mute_btn).clicked() {
             toggle_mute = true;
         }
@@ -1405,7 +1405,7 @@ impl LiveTvPlayer {
                     .color(theme.down()),
             )
             .fill(theme.bar())
-            .corner_radius(CornerRadius::same(2));
+            .corner_radius(CornerRadius::same(6));
             if hdr_ui.add(stop_btn).on_hover_text("Stop stream").clicked() {
                 toggle_play = true;
             }
@@ -1537,14 +1537,14 @@ impl LiveTvPlayer {
                             let (bar_rect, _) = ui
                                 .allocate_exact_size(egui::vec2(bar_w, 6.0), egui::Sense::hover());
                             ui.painter()
-                                .rect_filled(bar_rect, CornerRadius::same(2), theme.bar());
+                                .rect_filled(bar_rect, CornerRadius::same(6), theme.bar());
                             let fill_w = (bar_rect.width() * frac.clamp(0.0, 1.0)).max(2.0);
                             ui.painter().rect_filled(
                                 egui::Rect::from_min_size(
                                     bar_rect.min,
                                     egui::vec2(fill_w, bar_rect.height()),
                                 ),
-                                CornerRadius::same(2),
+                                CornerRadius::same(6),
                                 theme.accent(),
                             );
                         }
@@ -1559,7 +1559,7 @@ impl LiveTvPlayer {
                                         .color(theme.on_accent()),
                                 )
                                 .fill(theme.accent())
-                                .corner_radius(CornerRadius::same(2));
+                                .corner_radius(CornerRadius::same(6));
                                 if ui.add(cancel_btn).clicked() {
                                     toggle_play = true;
                                 }
@@ -1575,7 +1575,7 @@ impl LiveTvPlayer {
                                             .color(theme.on_accent()),
                                     )
                                     .fill(theme.accent())
-                                    .corner_radius(CornerRadius::same(2));
+                                    .corner_radius(CornerRadius::same(6));
                                     if ui.add(retry_btn).clicked() {
                                         toggle_play = true;
                                     }
@@ -1593,7 +1593,7 @@ impl LiveTvPlayer {
                                             )
                                             .fill(theme.bar())
                                             .stroke(Stroke::new(1.0, theme.line()))
-                                            .corner_radius(CornerRadius::same(2));
+                                            .corner_radius(CornerRadius::same(6));
                                             if ui.add(open_btn).clicked() {
                                                 open_browser_url = Some(target_url.clone());
                                             }
@@ -1615,7 +1615,7 @@ impl LiveTvPlayer {
                                         .color(theme.on_accent()),
                                 )
                                 .fill(theme.accent())
-                                .corner_radius(CornerRadius::same(2));
+                                .corner_radius(CornerRadius::same(6));
                                 if ui.add(load_btn).clicked() {
                                     toggle_play = true;
                                 }

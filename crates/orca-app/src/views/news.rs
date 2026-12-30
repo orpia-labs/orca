@@ -9,7 +9,6 @@ use egui::{
 use orca_core::news_reader::FetchedArticle;
 
 use crate::theme::OrcaTheme;
-use crate::views::alpha::workspace::render_code_badge;
 use crate::views::monitor::models::{
     filter_news_items, news_matches_symbol, social_post_matches_query, NewsWireItem,
     SocialPostItem,
@@ -366,7 +365,7 @@ fn news_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
     )
     .fill(bg)
     .stroke(Stroke::new(1.0, border))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(32.0, 21.0))
 }
 
@@ -380,7 +379,7 @@ fn news_seg_group(
     Frame::NONE
         .fill(theme.line())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -415,7 +414,7 @@ fn outline_tag(ui: &mut egui::Ui, label: &str, fg: Color32) {
     Frame::NONE
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::new(1.0, fg.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(5, 1))
         .show(ui, |ui| {
             ui.label(
@@ -456,7 +455,7 @@ fn draw_news_card_thumb(
         );
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::same(6),
             Stroke::new(1.0, theme.line()),
             egui::StrokeKind::Inside,
         );
@@ -465,10 +464,10 @@ fn draw_news_card_thumb(
 
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+    p.rect_filled(rect, CornerRadius::same(6), theme.bar_2());
     p.rect_stroke(
         rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -532,7 +531,7 @@ pub(crate) fn render_social_media_gallery(
             let disp_h = (th * scale).clamp(48.0, max_single_h).floor();
             let (rect, resp) = ui.allocate_exact_size(vec2(disp_w, disp_h), Sense::click());
             if let Some(tex) = social_media.texture_for(url) {
-                ui.painter().rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+                ui.painter().rect_filled(rect, CornerRadius::same(6), theme.bar_2());
                 ui.painter().image(
                     tex.id(),
                     rect.shrink(1.0),
@@ -547,7 +546,7 @@ pub(crate) fn render_social_media_gallery(
             };
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(2),
+                CornerRadius::same(6),
                 Stroke::new(1.0, stroke_col),
                 egui::StrokeKind::Inside,
             );
@@ -558,10 +557,10 @@ pub(crate) fn render_social_media_gallery(
             let ph_w = max_w.min(260.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(ph_w, 86.0), Sense::click());
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+                .rect_filled(rect, CornerRadius::same(6), theme.bar_2());
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(2),
+                CornerRadius::same(6),
                 Stroke::new(1.0, theme.line_2()),
                 egui::StrokeKind::Inside,
             );
@@ -590,7 +589,7 @@ pub(crate) fn render_social_media_gallery(
                 let is_loading = tex_size.is_none() && social_media.is_in_flight(url);
                 let (rect, resp) = ui.allocate_exact_size(vec2(col_w, cell_h), Sense::click());
                 ui.painter()
-                    .rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+                    .rect_filled(rect, CornerRadius::same(6), theme.bar_2());
                 if let Some(ts) = tex_size {
                     let inner = rect.shrink(1.0);
                     let iw = inner.width().max(1.0);
@@ -625,7 +624,7 @@ pub(crate) fn render_social_media_gallery(
                 };
                 ui.painter().rect_stroke(
                     rect,
-                    CornerRadius::same(2),
+                    CornerRadius::same(6),
                     Stroke::new(1.0, stroke_col),
                     egui::StrokeKind::Inside,
                 );
@@ -678,13 +677,11 @@ pub fn render_news_view(
     );
     bar_ui.set_clip_rect(bar_rect.intersect(ui.clip_rect()));
     bar_ui.spacing_mut().item_spacing.x = 8.0;
-    bar_ui.add_space(6.0);
-    render_code_badge(&mut bar_ui, theme, "NEWS", 22.0, theme.accent());
+    bar_ui.add_space(10.0);
     bar_ui.label(
-        RichText::new("INSTITUTIONAL NEWS & MARKET WIRE")
-            .size(11.5)
+        RichText::new("Institutional News & Market Wire")
+            .size(13.0)
             .strong()
-            .monospace()
             .color(theme.text()),
     );
     let count_lbl = if news_syncing {
@@ -766,7 +763,7 @@ pub fn render_news_view(
                 Frame::NONE
                     .fill(theme.bg())
                     .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(6, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -990,7 +987,7 @@ fn render_wire_panel(
     let h = height.max(120.0);
     let (panel_rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.painter()
-        .rect_filled(panel_rect, CornerRadius::same(2), theme.panel());
+        .rect_filled(panel_rect, CornerRadius::same(8), theme.panel());
 
     let inner_rect = panel_rect.shrink(1.0);
     let inner_w = inner_rect.width().max(1.0);
@@ -1003,14 +1000,11 @@ fn render_wire_panel(
     panel_ui.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
     panel_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-    let hdr_h = 24.0;
+    let hdr_h = 30.0;
     let (hdr_rect, _) = panel_ui.allocate_exact_size(vec2(inner_w, hdr_h), Sense::hover());
-    panel_ui
-        .painter()
-        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
     panel_ui.painter().line_segment(
         [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-        Stroke::new(1.0, theme.line()),
+        Stroke::new(1.0, theme.line_2()),
     );
     let mut hdr_ui = panel_ui.new_child(
         egui::UiBuilder::new()
@@ -1020,12 +1014,11 @@ fn render_wire_panel(
     );
     hdr_ui.set_clip_rect(hdr_rect.intersect(panel_ui.clip_rect()));
     hdr_ui.spacing_mut().item_spacing.x = 8.0;
-    render_code_badge(&mut hdr_ui, theme, "WIRE", hdr_h, theme.accent());
+    hdr_ui.add_space(10.0);
     hdr_ui.label(
         RichText::new("LIVE MARKET WIRE")
-            .size(10.5)
+            .size(11.0)
             .strong()
-            .monospace()
             .color(theme.text()),
     );
     hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1161,7 +1154,7 @@ fn render_wire_panel(
                                                                 1.0,
                                                                 theme.line(),
                                                             ))
-                                                            .corner_radius(CornerRadius::same(2))
+                                                            .corner_radius(CornerRadius::same(6))
                                                             .min_size(vec2(54.0, 17.0)),
                                                         )
                                                         .clicked()
@@ -1181,7 +1174,7 @@ fn render_wire_panel(
                                                                 1.0,
                                                                 theme.line(),
                                                             ))
-                                                            .corner_radius(CornerRadius::same(2))
+                                                            .corner_radius(CornerRadius::same(6))
                                                             .min_size(vec2(20.0, 17.0)),
                                                         )
                                                         .on_hover_text("Open source in browser")
@@ -1238,7 +1231,7 @@ fn render_wire_panel(
                                                             1.0,
                                                             theme.line_2(),
                                                         ))
-                                                        .corner_radius(CornerRadius::same(2))
+                                                        .corner_radius(CornerRadius::same(6))
                                                         .min_size(vec2(24.0, 16.0)),
                                                     )
                                                     .clicked()
@@ -1293,7 +1286,7 @@ fn render_wire_panel(
 
     ui.painter().rect_stroke(
         panel_rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -1318,7 +1311,7 @@ fn render_right_panel(
     let h = height.max(120.0);
     let (panel_rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.painter()
-        .rect_filled(panel_rect, CornerRadius::same(2), theme.panel());
+        .rect_filled(panel_rect, CornerRadius::same(8), theme.panel());
 
     let inner_rect = panel_rect.shrink(1.0);
     let inner_w = inner_rect.width().max(1.0);
@@ -1331,14 +1324,11 @@ fn render_right_panel(
     panel_ui.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
     panel_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-    let hdr_h = 24.0;
+    let hdr_h = 30.0;
     let (hdr_rect, _) = panel_ui.allocate_exact_size(vec2(inner_w, hdr_h), Sense::hover());
-    panel_ui
-        .painter()
-        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
     panel_ui.painter().line_segment(
         [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-        Stroke::new(1.0, theme.line()),
+        Stroke::new(1.0, theme.line_2()),
     );
     let mut hdr_ui = panel_ui.new_child(
         egui::UiBuilder::new()
@@ -1348,21 +1338,16 @@ fn render_right_panel(
     );
     hdr_ui.set_clip_rect(hdr_rect.intersect(panel_ui.clip_rect()));
     hdr_ui.spacing_mut().item_spacing.x = 8.0;
+    hdr_ui.add_space(10.0);
 
-    let (badge_code, badge_col, title_txt) = match state.right_tab {
-        NewsRightTab::XPosts => ("X", theme.accent(), "X / TWITTER FEED"),
-        NewsRightTab::Context => (
-            "CTX",
-            theme.tokens().badge_spot_fg,
-            "WIRE SENTIMENT & PUBLISHERS",
-        ),
+    let title_txt = match state.right_tab {
+        NewsRightTab::XPosts => "X / TWITTER FEED",
+        NewsRightTab::Context => "WIRE SENTIMENT & PUBLISHERS",
     };
-    render_code_badge(&mut hdr_ui, theme, badge_code, hdr_h, badge_col);
     hdr_ui.label(
         RichText::new(title_txt)
-            .size(10.5)
+            .size(11.0)
             .strong()
-            .monospace()
             .color(theme.text()),
     );
     hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1440,7 +1425,7 @@ fn render_right_panel(
 
     ui.painter().rect_stroke(
         panel_rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -1734,7 +1719,7 @@ fn render_context_panel_body(
                         let resp = Frame::NONE
                             .fill(theme.bg())
                             .stroke(Stroke::new(1.0, theme.line_2()))
-                            .corner_radius(CornerRadius::same(2))
+                            .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(7, 5))
                             .show(ui, |ui| {
                                 let hit_w = ui.available_width().max(80.0);
@@ -1851,8 +1836,8 @@ pub fn render_news_reader_modal(
             ui.set_max_size(vec2(modal_w, modal_h));
             Frame::NONE
                 .fill(theme.panel())
-                .stroke(Stroke::new(1.0, theme.accent_dim()))
-                .corner_radius(CornerRadius::same(2))
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::same(14))
                 .show(ui, |ui| {
                     let inner_size = vec2((modal_w - 2.0).max(100.0), (modal_h - 2.0).max(100.0));
                     ui.set_min_size(inner_size);
@@ -1861,22 +1846,32 @@ pub fn render_news_reader_modal(
 
                     // Header bar
                     Frame::NONE
-                        .fill(theme.bar_2())
-                        .stroke(Stroke::new(1.0, theme.line()))
-                        .inner_margin(Margin::symmetric(10, 6))
+                        .fill(theme.panel())
+                        .stroke(Stroke::new(1.0, theme.line_2()))
+                        .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
                             let w = ui.available_width().max(1.0);
                             ui.set_width(w);
                             ui.set_max_width(w);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                render_code_badge(ui, theme, "READER", 20.0, theme.accent());
+                                Frame::NONE
+                                    .fill(theme.brand_blue_tint())
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("READER")
+                                                .size(10.0)
+                                                .strong()
+                                                .color(theme.s1()),
+                                        );
+                                    });
                                 ui.label(
                                     RichText::new(reader.article.source.to_ascii_uppercase())
-                                        .size(10.5)
+                                        .size(11.5)
                                         .strong()
-                                        .monospace()
-                                        .color(theme.accent()),
+                                        .color(theme.s1()),
                                 );
                                 ui.label(
                                     RichText::new(format!(
@@ -2213,7 +2208,7 @@ pub fn render_news_reader_modal(
                                             Frame::NONE
                                                 .fill(theme.bg())
                                                 .stroke(Stroke::new(1.0, theme.line()))
-                                                .corner_radius(CornerRadius::same(2))
+                                                .corner_radius(CornerRadius::same(6))
                                                 .inner_margin(Margin::same(12))
                                                 .show(ui, |ui| {
                                                     let w = ui.available_width().max(1.0);
@@ -2275,7 +2270,7 @@ pub fn render_news_reader_modal(
                                                 Frame::NONE
                                                     .fill(theme.bg())
                                                     .stroke(Stroke::new(1.0, theme.line()))
-                                                    .corner_radius(CornerRadius::same(2))
+                                                    .corner_radius(CornerRadius::same(6))
                                                     .inner_margin(Margin::same(10))
                                                     .show(ui, |ui| {
                                                         let w = ui.available_width().max(1.0);
@@ -2332,7 +2327,7 @@ fn render_notice(ui: &mut egui::Ui, theme: &OrcaTheme, accent: Color32, msg: &st
     Frame::NONE
         .fill(theme.bg())
         .stroke(Stroke::new(1.0, accent.gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             let w = ui.available_width().max(1.0);

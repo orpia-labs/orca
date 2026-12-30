@@ -1904,7 +1904,7 @@ fn map_btn(theme: &OrcaTheme, label: &str, active: bool) -> Button<'static> {
     Button::new(RichText::new(label).size(9.5).monospace().color(fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .min_size(vec2(26.0, 20.0))
 }
 
@@ -1942,7 +1942,7 @@ pub fn render_global_map_view(
     Frame::NONE
         .fill(hdr_bg)
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
             let strip_w = ui.available_width().max(200.0);
@@ -1952,7 +1952,7 @@ pub fn render_global_map_view(
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                 Frame::NONE
                     .fill(theme.code_bg())
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(5, 1))
                     .show(ui, |ui| {
                         ui.label(
@@ -2402,7 +2402,7 @@ fn render_map_canvas(
 
     // Paint Map Canvas (strictly clipped inside map_rect)
     let painter = ui.painter().with_clip_rect(map_rect);
-    painter.rect_filled(map_rect, CornerRadius::same(2), sea_bg);
+    painter.rect_filled(map_rect, CornerRadius::same(6), sea_bg);
 
     let mut any_tile_painted = false;
     if state.layers.basemap_tiles {
@@ -2781,10 +2781,10 @@ fn render_map_canvas(
         Pos2::new(map_rect.left() + 10.0, map_rect.top() + 10.0),
         hud_galley.size() + vec2(12.0, 6.0),
     );
-    painter.rect_filled(hud_rect, CornerRadius::same(2), theme.panel().linear_multiply(0.92));
+    painter.rect_filled(hud_rect, CornerRadius::same(6), theme.panel().linear_multiply(0.92));
     painter.rect_stroke(
         hud_rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -2799,10 +2799,10 @@ fn render_map_canvas(
             Pos2::new(map_rect.left() + 10.0, map_rect.bottom() - legend_h - 10.0),
             vec2(legend_w, legend_h),
         );
-        painter.rect_filled(leg_rect, CornerRadius::same(2), theme.panel().linear_multiply(0.94));
+        painter.rect_filled(leg_rect, CornerRadius::same(6), theme.panel().linear_multiply(0.94));
         painter.rect_stroke(
             leg_rect,
-            CornerRadius::same(2),
+            CornerRadius::same(6),
             Stroke::new(1.0, theme.line()),
             egui::StrokeKind::Inside,
         );
@@ -2948,10 +2948,10 @@ fn render_map_canvas(
                 ty = (pos.y + 14.0).min(map_rect.bottom() - total_h - 6.0);
             }
             let tip_rect = Rect::from_min_size(Pos2::new(tx, ty), vec2(tip_w, total_h));
-            painter.rect_filled(tip_rect, CornerRadius::same(2), theme.bar().linear_multiply(0.96));
+            painter.rect_filled(tip_rect, CornerRadius::same(6), theme.bar().linear_multiply(0.96));
             painter.rect_stroke(
                 tip_rect,
-                CornerRadius::same(2),
+                CornerRadius::same(6),
                 Stroke::new(1.0, theme.line()),
                 egui::StrokeKind::Inside,
             );
@@ -2967,7 +2967,7 @@ fn render_map_canvas(
 
     painter.rect_stroke(
         map_rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -3004,7 +3004,7 @@ fn render_inspector_panel(
     let h = height.max(220.0);
     let (panel_rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.painter()
-        .rect_filled(panel_rect, CornerRadius::same(2), theme.panel());
+        .rect_filled(panel_rect, CornerRadius::same(6), theme.panel());
 
     let inner_rect = panel_rect.shrink(1.0);
     let inner_w = inner_rect.width().max(1.0);
@@ -3074,7 +3074,7 @@ fn render_inspector_panel(
     Frame::NONE
         .fill(theme.bg())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(6, 3))
         .show(&mut search_ui, |ui| {
             let sw = (search_rect.width() - 28.0).max(80.0);
@@ -3136,7 +3136,7 @@ fn render_inspector_panel(
 
     ui.painter().rect_stroke(
         panel_rect,
-        CornerRadius::same(2),
+        CornerRadius::same(6),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
@@ -3229,7 +3229,7 @@ fn render_country_details(
     Frame::NONE
         .fill(theme.bar_2())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             let bw = ui.available_width().max(100.0);
@@ -3631,7 +3631,7 @@ fn directory_row(
     let resp = Frame::NONE
         .fill(theme.bg())
         .stroke(Stroke::new(1.0, theme.line_2()))
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(7, 5))
         .show(ui, |ui| {
             let rw = ui.available_width().max(80.0);
@@ -3669,7 +3669,7 @@ fn directory_row(
     if resp.hovered() {
         ui.painter().rect_stroke(
             resp.rect,
-            CornerRadius::same(2),
+            CornerRadius::same(6),
             Stroke::new(1.0, theme.accent_dim()),
             egui::StrokeKind::Inside,
         );

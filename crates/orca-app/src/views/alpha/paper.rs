@@ -922,7 +922,7 @@ pub fn render_paper_trading_panel(
                 .color(theme.on_accent()),
         )
         .fill(theme.up())
-        .corner_radius(CornerRadius::same(2));
+        .corner_radius(CornerRadius::same(6));
         if ui.add_enabled(can_trade, buy_btn).clicked() {
             if let (Some(q), Some(px)) = (qty, active_price) {
                 match state.open_market_order(active_symbol, PositionSide::Buy, q, px, sl, tp) {
@@ -944,7 +944,7 @@ pub fn render_paper_trading_panel(
                 .color(theme.on_accent()),
         )
         .fill(theme.down())
-        .corner_radius(CornerRadius::same(2));
+        .corner_radius(CornerRadius::same(6));
         if ui.add_enabled(can_trade, sell_btn).clicked() {
             if let (Some(q), Some(px)) = (qty, active_price) {
                 match state.open_market_order(active_symbol, PositionSide::Sell, q, px, sl, tp) {
@@ -991,7 +991,7 @@ pub fn render_paper_trading_panel(
                 Frame::NONE
                     .fill(theme.bar_2())
                     .stroke(Stroke::new(1.0, theme.line_2()))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(6, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

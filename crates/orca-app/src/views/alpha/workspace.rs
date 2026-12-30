@@ -11,11 +11,11 @@ use crate::shell::format_price;
 use crate::theme::OrcaTheme;
 use crate::views::alpha::split::{SplitGridMode, SplitSyncConfig, SplitSyncField};
 
-pub(crate) const TOOLBAR_HEIGHT: f32 = 32.0;
-pub(crate) const RANGE_HEIGHT: f32 = 26.0;
-pub(crate) const BOTTOM_STRIP_HEIGHT: f32 = 24.0;
-pub(crate) const DRAWING_RAIL_WIDTH: f32 = 38.0;
-pub(crate) const TOOLS_RAIL_WIDTH: f32 = 36.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 38.0;
+pub(crate) const RANGE_HEIGHT: f32 = 28.0;
+pub(crate) const BOTTOM_STRIP_HEIGHT: f32 = 26.0;
+pub(crate) const DRAWING_RAIL_WIDTH: f32 = 46.0;
+pub(crate) const TOOLS_RAIL_WIDTH: f32 = 44.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarTab {
@@ -28,10 +28,10 @@ pub(crate) enum SidebarTab {
 
 impl SidebarTab {
     pub(crate) const ALL: [(Self, &'static str); 5] = [
-        (Self::Watchlist, "WL"),
+        (Self::Watchlist, "Watchlist"),
         (Self::AiAgent, "AI"),
-        (Self::News, "NEWS"),
-        (Self::Alerts, "ALRT"),
+        (Self::News, "News"),
+        (Self::Alerts, "Alerts"),
         (Self::Dom, "DOM"),
     ];
 }
@@ -46,10 +46,10 @@ pub(crate) enum BottomTab {
 
 impl BottomTab {
     pub(crate) const ALL: [(Self, &'static str); 4] = [
-        (Self::Screener, "SCREENER"),
-        (Self::PiaScript, "PIASCRIPT"),
-        (Self::Paper, "PAPER TRADING"),
-        (Self::Journal, "JOURNAL"),
+        (Self::Screener, "Screener"),
+        (Self::PiaScript, "PiaScript"),
+        (Self::Paper, "Paper Trading"),
+        (Self::Journal, "Journal"),
     ];
 }
 
@@ -146,6 +146,21 @@ pub(crate) struct Toolbar<'a> {
     pub split_sync: SplitSyncConfig,
 }
 
+const TF_GROUPS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "MINUTES",
+        &[
+            ("1m", "1"),
+            ("3m", "3"),
+            ("5m", "5"),
+            ("15m", "15"),
+            ("30m", "30"),
+        ],
+    ),
+    ("HOURS", &[("1h", "60"), ("2h", "120"), ("4h", "240")]),
+    ("DAYS", &[("1D", "1D"), ("1W", "1W")]),
+];
+
 pub(crate) fn icon_button(
     ui: &mut Ui,
     theme: &OrcaTheme,
@@ -155,18 +170,18 @@ pub(crate) fn icon_button(
     size: egui::Vec2,
 ) -> egui::Response {
     let mut btn = icon
-        .as_button_square(16.0)
-        .corner_radius(CornerRadius::same(2))
+        .as_button_square(18.0)
+        .corner_radius(CornerRadius::same(6))
         .min_size(size)
         .selected(selected);
     if selected {
         btn = btn
-            .fill(theme.sel())
-            .stroke(Stroke::new(1.0, theme.accent_dim()));
+            .fill(theme.brand_blue_tint())
+            .stroke(Stroke::NONE);
     } else {
         btn = btn.frame_when_inactive(false);
     }
-    let response = ui.add(btn);
+    let response = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.enabled() {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     }
@@ -174,20 +189,18 @@ pub(crate) fn icon_button(
 }
 
 pub(crate) fn terminal_button<'a>(theme: &OrcaTheme, label: &'a str, selected: bool) -> Button<'a> {
-    let mut text = RichText::new(label).size(10.5).monospace();
+    let mut text = RichText::new(label).size(11.5);
     text = if selected {
-        text.strong().color(theme.accent())
+        text.strong().color(theme.s1())
     } else {
         text.color(theme.text_2())
     };
     let mut btn = Button::new(text)
-        .corner_radius(CornerRadius::same(2))
-        .min_size(vec2(24.0, 22.0))
+        .corner_radius(CornerRadius::same(6))
+        .min_size(vec2(26.0, 26.0))
         .selected(selected);
     if selected {
-        btn = btn
-            .fill(theme.sel())
-            .stroke(Stroke::new(1.0, theme.accent_dim()));
+        btn = btn.fill(theme.brand_blue_tint()).stroke(Stroke::NONE);
     } else {
         btn = btn.frame_when_inactive(false);
     }
@@ -195,39 +208,108 @@ pub(crate) fn terminal_button<'a>(theme: &OrcaTheme, label: &'a str, selected: b
 }
 
 fn icon_text_button(theme: &OrcaTheme, icon: Icon, label: &str, selected: bool) -> Button<'static> {
-    let mut text = RichText::new(label.to_owned()).size(10.5).monospace();
+    let mut text = RichText::new(label.to_owned()).size(11.5);
     text = if selected {
-        text.strong().color(theme.accent())
+        text.strong().color(theme.s1())
     } else {
         text.color(theme.text_2())
     };
     let mut btn = icon
-        .as_button_with_label(vec2(14.0, 14.0), text)
-        .corner_radius(CornerRadius::same(2))
-        .min_size(vec2(30.0, 22.0))
+        .as_button_with_label(vec2(16.0, 16.0), text)
+        .corner_radius(CornerRadius::same(6))
+        .min_size(vec2(32.0, 26.0))
         .selected(selected);
     if selected {
-        btn = btn
-            .fill(theme.sel())
-            .stroke(Stroke::new(1.0, theme.accent_dim()));
+        btn = btn.fill(theme.brand_blue_tint()).stroke(Stroke::NONE);
     } else {
         btn = btn.frame_when_inactive(false);
     }
     btn
 }
 
+fn render_interval_menu_body(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    current_tf: &str,
+) -> Option<&'static str> {
+    let mut chosen = None;
+    ui.set_min_width(264.0);
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.label(
+        RichText::new("Chart interval")
+            .size(13.0)
+            .strong()
+            .color(theme.text()),
+    );
+    for (group_name, items) in TF_GROUPS {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(
+                RichText::new(group_name)
+                    .size(9.5)
+                    .strong()
+                    .color(theme.muted()),
+            );
+            for chunk in items.chunks(4) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for &(label, id) in chunk {
+                        let active = current_tf == id;
+                        let btn = Button::new(
+                            RichText::new(label)
+                                .size(11.5)
+                                .strong()
+                                .color(if active {
+                                    theme.primary_btn_fg()
+                                } else {
+                                    theme.text_2()
+                                }),
+                        )
+                        .fill(if active {
+                            theme.primary_btn_bg()
+                        } else {
+                            theme.panel()
+                        })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if active {
+                                theme.primary_btn_bg()
+                            } else {
+                                theme.line()
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(vec2(58.0, 28.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            chosen = Some(id);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    chosen
+}
+
 fn separator(ui: &mut Ui, theme: &OrcaTheme) {
-    let (rect, _) = ui.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
+    ui.add_space(2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme.line());
+    ui.add_space(2.0);
 }
 
 pub(crate) fn rail_divider(ui: &mut Ui, theme: &OrcaTheme) {
-    ui.add_space(2.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 1.0), Sense::hover());
+    ui.add_space(3.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme.line());
-    ui.add_space(2.0);
+    ui.add_space(3.0);
 }
 
+#[allow(dead_code)]
 pub(crate) fn render_code_badge(
     ui: &mut Ui,
     theme: &OrcaTheme,
@@ -237,15 +319,11 @@ pub(crate) fn render_code_badge(
 ) {
     let galley = ui
         .painter()
-        .layout_no_wrap(code.to_owned(), egui::FontId::monospace(10.5), fg);
+        .layout_no_wrap(code.to_owned(), egui::FontId::proportional(10.0), fg);
     let width = (galley.size().x + 14.0).max(40.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, (height - 4.0).max(18.0)), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::ZERO, theme.code_bg());
-    painter.line_segment(
-        [rect.right_top(), rect.right_bottom()],
-        Stroke::new(1.0, theme.line()),
-    );
+    painter.rect_filled(rect, CornerRadius::same(6), theme.bar());
     painter.galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,
@@ -259,41 +337,34 @@ pub(crate) fn render_code_badge(
 pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Option<Action> {
     let mut action = None;
     let total_w = ui.available_width();
-    let compact = total_w < 1150.0;
-    let inline_tf = total_w >= 1220.0;
+    let compact = total_w < 1180.0;
+    let inline_tf = total_w >= 1240.0;
     let bar_h = TOOLBAR_HEIGHT - 1.0;
 
     Frame::NONE
-        .inner_margin(Margin {
-            left: 0,
-            right: 6,
-            top: 0,
-            bottom: 0,
-        })
+        .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.set_height(bar_h);
                 ui.spacing_mut().item_spacing.x = 4.0;
 
-                render_code_badge(ui, theme, "ALPHA", bar_h, theme.accent());
-
                 let symbol = compact_symbol(view.symbol);
                 let sym_btn = icons::QUICK_SEARCH
                     .as_button_with_label(
-                        vec2(14.0, 14.0),
+                        vec2(15.0, 15.0),
                         RichText::new(&symbol)
-                            .size(11.0)
+                            .size(12.5)
                             .strong()
-                            .monospace()
                             .color(theme.text()),
                     )
-                    .fill(theme.panel())
+                    .fill(theme.bar())
                     .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(2))
-                    .min_size(vec2(108.0, 22.0));
+                    .corner_radius(CornerRadius::same(14))
+                    .min_size(vec2(124.0, 28.0));
                 if ui
                     .add(sym_btn)
-                    .on_hover_text(format!("{} · Switch symbol", view.symbol))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{} · Switch symbol (Ctrl+K)", view.symbol))
                     .clicked()
                 {
                     action = Some(Action::Symbols);
@@ -301,9 +372,10 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
 
                 if !compact {
                     if let Some(price) = view.last_price {
+                        ui.add_space(4.0);
                         ui.label(
                             RichText::new(format_price(price))
-                                .size(11.0)
+                                .size(12.0)
                                 .strong()
                                 .monospace()
                                 .color(theme.text()),
@@ -313,7 +385,7 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         let col = if pct >= 0.0 { theme.up() } else { theme.down() };
                         ui.label(
                             RichText::new(format!("{pct:+.2}%"))
-                                .size(10.5)
+                                .size(11.0)
                                 .monospace()
                                 .color(col),
                         );
@@ -331,6 +403,7 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     for (label, id) in QUICK_TIMEFRAMES {
                         if ui
                             .add(terminal_button(theme, label, view.timeframe == id))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             action = Some(Action::Timeframe(id));
@@ -348,29 +421,37 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             &extra_tf_label,
                             !QUICK_TIMEFRAMES.iter().any(|(_, id)| *id == view.timeframe),
                         ))
-                        .on_hover_text("All timeframes");
-                    egui::Popup::menu(&tf).show(|ui| {
-                        for (label, id) in TIMEFRAMES {
-                            if ui.selectable_label(view.timeframe == id, label).clicked() {
-                                action = Some(Action::Timeframe(id));
-                                ui.close();
-                            }
-                        }
-                    });
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Chart interval");
+                    egui::Popup::menu(&tf)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+                                if let Some(id) = render_interval_menu_body(ui, theme, view.timeframe)
+                                {
+                                    action = Some(Action::Timeframe(id));
+                                    ui.close();
+                                }
+                            });
+                        });
                     ui.spacing_mut().item_spacing.x = 4.0;
                 } else {
                     let tf_label = format!("{timeframe} ▾");
                     let tf = ui
                         .add(terminal_button(theme, &tf_label, true))
-                        .on_hover_text("Timeframe");
-                    egui::Popup::menu(&tf).show(|ui| {
-                        for (label, id) in TIMEFRAMES {
-                            if ui.selectable_label(view.timeframe == id, label).clicked() {
-                                action = Some(Action::Timeframe(id));
-                                ui.close();
-                            }
-                        }
-                    });
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Chart interval");
+                    egui::Popup::menu(&tf)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+                                if let Some(id) = render_interval_menu_body(ui, theme, view.timeframe)
+                                {
+                                    action = Some(Action::Timeframe(id));
+                                    ui.close();
+                                }
+                            });
+                        });
                 }
 
                 separator(ui, theme);
@@ -380,8 +461,10 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     .find_map(|(_, kind, icon)| (*kind == view.chart_type).then_some(*icon))
                     .unwrap_or(icons::CHART_CANDLES);
                 let types =
-                    icon_button(ui, theme, type_icon, "Chart style", false, vec2(26.0, 22.0));
+                    icon_button(ui, theme, type_icon, "Chart style", false, vec2(30.0, 26.0));
                 egui::Popup::menu(&types).show(|ui| {
+                    ui.set_min_width(172.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     for (label, kind, icon) in CHART_TYPES {
                         if ui
                             .add(icon_text_button(
@@ -390,6 +473,7 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                 label,
                                 kind == view.chart_type,
                             ))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             action = Some(Action::ChartType(kind));
@@ -401,9 +485,9 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                 separator(ui, theme);
 
                 let ind_label = if view.active_studies.is_empty() {
-                    "IND".to_owned()
+                    "Indicators".to_owned()
                 } else {
-                    format!("IND ({})", view.active_studies.len())
+                    format!("Indicators ({})", view.active_studies.len())
                 };
                 let studies = ui
                     .add(icon_text_button(
@@ -412,11 +496,19 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         &ind_label,
                         !view.active_studies.is_empty(),
                     ))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Indicators & studies");
                 egui::Popup::menu(&studies)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                    ui.set_min_width(245.0);
+                    ui.set_min_width(268.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(
+                        RichText::new("Indicators & Strategies")
+                            .size(13.0)
+                            .strong()
+                            .color(theme.text()),
+                    );
                     if ui
                         .selectable_label(view.preset, "Alpha intraday preset")
                         .clicked()
@@ -431,22 +523,24 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                     "ACTIVE ON CHART ({})",
                                     view.active_studies.len()
                                 ))
-                                .size(10.0)
+                                .size(9.5)
                                 .strong()
-                                .monospace()
                                 .color(theme.muted()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let clr = Button::new(
-                                    RichText::new("CLEAR ALL")
-                                        .size(9.5)
+                                    RichText::new("Clear all")
+                                        .size(10.0)
                                         .strong()
-                                        .monospace()
                                         .color(theme.down()),
                                 )
                                 .frame_when_inactive(false)
-                                .corner_radius(CornerRadius::same(2));
-                                if ui.add(clr).clicked() {
+                                .corner_radius(CornerRadius::same(6));
+                                if ui
+                                    .add(clr)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     action = Some(Action::RemoveAllStudies);
                                 }
                             });
@@ -454,12 +548,11 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         for (id, name, is_preset) in view.active_studies {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(RichText::new(name).size(11.0).color(theme.text()));
+                                ui.label(RichText::new(name).size(11.5).color(theme.text()));
                                 if *is_preset {
                                     ui.label(
-                                        RichText::new("[PRESET]")
-                                            .size(9.0)
-                                            .monospace()
+                                        RichText::new("Preset")
+                                            .size(9.5)
                                             .color(theme.muted()),
                                     );
                                 }
@@ -468,9 +561,13 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                         RichText::new("×").size(13.0).strong().color(theme.down()),
                                     )
                                     .frame_when_inactive(false)
-                                    .corner_radius(CornerRadius::same(2))
-                                    .min_size(vec2(20.0, 18.0));
-                                    if ui.add(rm).on_hover_text(format!("Remove {name}")).clicked()
+                                    .corner_radius(CornerRadius::same(6))
+                                    .min_size(vec2(22.0, 20.0));
+                                    if ui
+                                        .add(rm)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(format!("Remove {name}"))
+                                        .clicked()
                                     {
                                         action = Some(Action::RemoveStudy(*id));
                                     }
@@ -482,11 +579,12 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     ui.add(
                         egui::TextEdit::singleline(view.study_filter)
                             .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(8, 6))
                             .hint_text("Search indicators…")
-                            .font(egui::FontId::monospace(10.5)),
+                            .font(egui::FontId::proportional(11.5)),
                     );
                     let q = view.study_filter.trim().to_ascii_lowercase();
-                    ui.add_space(3.0);
+                    ui.add_space(2.0);
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
                         .show(ui, |ui| {
@@ -494,7 +592,16 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                 if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) {
                                     continue;
                                 }
-                                if ui.button(name).clicked() {
+                                if ui
+                                    .add(
+                                        Button::new(RichText::new(name).size(11.5).color(theme.text_2()))
+                                            .frame_when_inactive(false)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .min_size(vec2(ui.available_width(), 26.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     action = Some(Action::AddStudy(name.clone()));
                                     ui.close();
                                 }
@@ -508,9 +615,10 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     .add(icon_text_button(
                         theme,
                         icons::REPLAY,
-                        "REPLAY",
+                        "Replay",
                         view.replay,
                     ))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Bar replay")
                     .clicked()
                 {
@@ -520,53 +628,74 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     (icons::UNDO, "Undo", Action::Undo),
                     (icons::REDO, "Redo", Action::Redo),
                 ] {
-                    if icon_button(ui, theme, icon, label, false, vec2(24.0, 22.0)).clicked() {
+                    if icon_button(ui, theme, icon, label, false, vec2(28.0, 26.0)).clicked() {
                         action = Some(next);
                     }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for (icon, label, next) in [
-                        (icons::FULLSCREEN, "Toggle fullscreen", Action::Fullscreen),
-                        (icons::CAMERA, "Export chart PNG", Action::Snapshot),
-                    ] {
-                        if icon_button(ui, theme, icon, label, false, vec2(24.0, 22.0)).clicked() {
-                            action = Some(next);
-                        }
-                    }
+                    let share_btn = Button::new(
+                        RichText::new("Publish")
+                            .size(11.5)
+                            .strong()
+                            .color(theme.primary_btn_fg()),
+                    )
+                    .fill(theme.primary_btn_bg())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(14))
+                    .min_size(vec2(0.0, 26.0));
                     if ui
-                        .add(terminal_button(theme, "SHARE IDEA", false))
+                        .add(share_btn)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Capture active chart with drawings and share to Community")
                         .clicked()
                     {
                         action = Some(Action::ShareToCommunity);
                     }
+                    for (icon, label, next) in [
+                        (icons::FULLSCREEN, "Toggle fullscreen", Action::Fullscreen),
+                        (icons::CAMERA, "Export chart PNG", Action::Snapshot),
+                    ] {
+                        if icon_button(ui, theme, icon, label, false, vec2(28.0, 26.0)).clicked() {
+                            action = Some(next);
+                        }
+                    }
                     if ui
-                        .add(terminal_button(theme, "POP", false))
+                        .add(terminal_button(theme, "Save", false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Save chart drawings and indicators locally")
+                        .clicked()
+                    {
+                        action = Some(Action::Save);
+                    }
+                    let pop_lbl = if compact { "Pop" } else { "Detach" };
+                    if ui
+                        .add(terminal_button(theme, pop_lbl, false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Detach chart into an independent window")
                         .clicked()
                     {
                         action = Some(Action::DetachChart);
                     }
-                    let layout_label = format!("{} v", view.split_mode.short_label());
+                    let layout_label = format!("{} ▾", view.split_mode.short_label());
                     let layout_btn = ui
                         .add(terminal_button(
                             theme,
                             &layout_label,
                             view.split_mode != SplitGridMode::Single,
                         ))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Multi-chart split layout and sync controls");
                     egui::Popup::menu(&layout_btn)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {
-                        ui.set_min_width(178.0);
+                        ui.set_min_width(190.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(
                             RichText::new("SPLIT LAYOUT")
-                                .size(10.0)
+                                .size(9.5)
                                 .strong()
-                                .monospace()
                                 .color(theme.muted()),
                         );
                         for mode in SplitGridMode::ALL {
@@ -581,9 +710,8 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         ui.separator();
                         ui.label(
                             RichText::new("PANE SYNC")
-                                .size(10.0)
+                                .size(9.5)
                                 .strong()
-                                .monospace()
                                 .color(theme.muted()),
                         );
                         for (field, label, active) in [
@@ -603,7 +731,7 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                 view.split_sync.sync_time_range,
                             ),
                         ] {
-                            let mark = if active { "[x]" } else { "[ ]" };
+                            let mark = if active { "✓" } else { " " };
                             if ui
                                 .selectable_label(active, format!("{mark} {label}"))
                                 .clicked()
@@ -617,8 +745,10 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     } else {
                         "Footprint preview supports BTC / ETH / SOL feeds"
                     };
+                    let fp_lbl = if compact { "FP" } else { "Footprint" };
                     if ui
-                        .add(terminal_button(theme, "FP", view.footprint_active))
+                        .add(terminal_button(theme, fp_lbl, view.footprint_active))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(fp_hint)
                         .clicked()
                     {
@@ -626,20 +756,21 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     }
                     let flow_active = view.show_session_vp || view.show_cvd;
                     let flow_btn = ui
-                        .add(terminal_button(theme, "FLOW v", flow_active))
+                        .add(terminal_button(theme, "Flow ▾", flow_active))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Orderflow overlays: Session Volume Profile & CVD");
                     egui::Popup::menu(&flow_btn)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {
-                        ui.set_min_width(248.0);
+                        ui.set_min_width(256.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(
                             RichText::new("ORDERFLOW OVERLAYS")
-                                .size(10.0)
+                                .size(9.5)
                                 .strong()
-                                .monospace()
                                 .color(theme.muted()),
                         );
-                        let vp_mark = if view.show_session_vp { "[x]" } else { "[ ]" };
+                        let vp_mark = if view.show_session_vp { "✓" } else { " " };
                         if ui
                             .selectable_label(
                                 view.show_session_vp,
@@ -649,7 +780,7 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         {
                             action = Some(Action::ToggleSessionVp);
                         }
-                        let cvd_mark = if view.show_cvd { "[x]" } else { "[ ]" };
+                        let cvd_mark = if view.show_cvd { "✓" } else { " " };
                         if ui
                             .selectable_label(
                                 view.show_cvd,
@@ -665,13 +796,6 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             ui.close();
                         }
                     });
-                    if ui
-                        .add(terminal_button(theme, "SAVE", false))
-                        .on_hover_text("Save chart drawings and indicators locally")
-                        .clicked()
-                    {
-                        action = Some(Action::Save);
-                    }
                 });
             });
         });
@@ -730,13 +854,13 @@ pub(crate) fn tools_rail(
                 icon,
                 label,
                 active_sidebar == Some(target),
-                vec2(28.0, 26.0),
+                vec2(34.0, 32.0),
             );
             if target == SidebarTab::AiAgent && ai_busy {
                 ui.painter().circle_filled(
-                    egui::pos2(resp.rect.right() - 4.0, resp.rect.top() + 4.0),
+                    egui::pos2(resp.rect.right() - 5.0, resp.rect.top() + 5.0),
                     2.5,
-                    theme.accent(),
+                    theme.s1(),
                 );
             }
             if resp.clicked() {
@@ -749,7 +873,7 @@ pub(crate) fn tools_rail(
     let bottom_rect = egui::Rect::from_min_max(
         egui::pos2(
             total_rect.left(),
-            (total_rect.bottom() - 68.0).max(total_rect.top()),
+            (total_rect.bottom() - 80.0).max(total_rect.top()),
         ),
         total_rect.max,
     );
@@ -767,7 +891,7 @@ pub(crate) fn tools_rail(
         icons::SETTINGS_NUT,
         "Terminal Settings (F9)",
         false,
-        vec2(28.0, 26.0),
+        vec2(34.0, 32.0),
     )
     .clicked()
     {
@@ -779,7 +903,7 @@ pub(crate) fn tools_rail(
         icons::WIDGET_BAR_HELP,
         "Help",
         false,
-        vec2(28.0, 26.0),
+        vec2(34.0, 32.0),
     )
     .clicked()
     {
@@ -808,7 +932,8 @@ pub(crate) fn range_bar(
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if show_restore_tools {
                     if ui
-                        .add(terminal_button(theme, "TOOLS", false))
+                        .add(terminal_button(theme, "Tools", false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Show drawing toolbar")
                         .clicked()
                     {
@@ -825,7 +950,7 @@ pub(crate) fn range_bar(
                     ("YTD", Range::YearToDate),
                     ("1Y", Range::Days(365)),
                     ("5Y", Range::Days(1825)),
-                    ("ALL", Range::All),
+                    ("All", Range::All),
                 ] {
                     let enabled = match range {
                         Range::Days(days) => data_span >= days * 86_400,
@@ -836,6 +961,7 @@ pub(crate) fn range_bar(
                             enabled,
                             terminal_button(theme, label, selected == Some(range)),
                         )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_disabled_hover_text("Not enough loaded history for this range")
                         .clicked()
                     {
@@ -849,7 +975,7 @@ pub(crate) fn range_bar(
                     icons::GO_TO_DATE,
                     "Go to date",
                     false,
-                    vec2(24.0, 20.0),
+                    vec2(26.0, 22.0),
                 )
                 .clicked()
                 {
@@ -858,7 +984,8 @@ pub(crate) fn range_bar(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if ui
-                        .add(terminal_button(theme, "LATEST", false))
+                        .add(terminal_button(theme, "Latest", false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("Return to the most recent candle")
                         .clicked()
                     {
@@ -866,24 +993,27 @@ pub(crate) fn range_bar(
                     }
                     separator(ui, theme);
                     let (status_label, status_color) = match status {
-                        "Replay" | "REPLAY" => ("REPLAY", theme.warn()),
-                        "Live" | "LIVE" => ("LIVE", theme.up()),
-                        "Sample data" | "SAMPLE" => ("SAMPLE", theme.muted()),
-                        _ => ("HISTORY", theme.text_2()),
+                        "Replay" | "REPLAY" => ("Replay", theme.warn()),
+                        "Live" | "LIVE" => ("Live", theme.up()),
+                        "Sample data" | "SAMPLE" => ("Sample", theme.muted()),
+                        _ => ("History", theme.text_2()),
                     };
-                    ui.label(
-                        RichText::new(status_label)
-                            .size(10.0)
-                            .strong()
-                            .monospace()
-                            .color(status_color),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (d_rect, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                        ui.painter().circle_filled(d_rect.center(), 3.0, status_color);
+                        ui.label(
+                            RichText::new(status_label)
+                                .size(10.5)
+                                .strong()
+                                .color(status_color),
+                        );
+                    });
                     if let Some(message) = message {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(message)
                                     .size(10.5)
-                                    .monospace()
                                     .color(theme.text_2()),
                             )
                             .truncate(),
@@ -905,7 +1035,7 @@ pub(crate) fn bottom_dock_strip(
     let hdr_w = ui.available_width().max(1.0);
     let (hdr_rect, _) = ui.allocate_exact_size(vec2(hdr_w, hdr_h), Sense::hover());
     ui.painter()
-        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.panel());
     if active.is_some() {
         ui.painter().line_segment(
             [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
@@ -920,12 +1050,12 @@ pub(crate) fn bottom_dock_strip(
             .layout(Layout::left_to_right(Align::Center)),
     );
     hdr_ui.set_clip_rect(hdr_rect.intersect(ui.clip_rect()));
-    hdr_ui.spacing_mut().item_spacing.x = 2.0;
-    hdr_ui.add_space(6.0);
+    hdr_ui.spacing_mut().item_spacing.x = 6.0;
+    hdr_ui.add_space(10.0);
 
     for (tab, label) in BottomTab::ALL {
         let is_active = active == Some(tab);
-        let mut text = RichText::new(label).size(10.0).monospace();
+        let mut text = RichText::new(label).size(11.5);
         text = if is_active {
             text.strong().color(theme.text())
         } else {
@@ -933,17 +1063,19 @@ pub(crate) fn bottom_dock_strip(
         };
         let btn = Button::new(text)
             .frame_when_inactive(false)
-            .corner_radius(CornerRadius::ZERO)
-            .min_size(vec2(52.0, hdr_h - 1.0));
-        let resp = hdr_ui.add(btn);
+            .corner_radius(CornerRadius::same(6))
+            .min_size(vec2(56.0, hdr_h - 2.0));
+        let resp = hdr_ui
+            .add(btn)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if is_active {
             hdr_ui.painter().rect_filled(
                 egui::Rect::from_min_size(
-                    egui::pos2(resp.rect.left(), hdr_rect.bottom() - 2.0),
-                    vec2(resp.rect.width(), 2.0),
+                    egui::pos2(resp.rect.left() + 6.0, hdr_rect.bottom() - 2.0),
+                    vec2((resp.rect.width() - 12.0).max(16.0), 2.0),
                 ),
-                CornerRadius::ZERO,
-                theme.accent(),
+                CornerRadius::same(1),
+                theme.s1(),
             );
         }
         if resp.clicked() {
@@ -1053,7 +1185,7 @@ mod tests {
         let mut filter = String::new();
 
         let out = run_toolbar_frame(&ctx, &theme, &mut filter, &available, vec![]);
-        let ind_pos = find_widget_center(&out, egui::Role::Button, "IND");
+        let ind_pos = find_widget_center(&out, egui::Role::Button, "Indicators");
 
         // Open IND popup by clicking the IND button
         let click_ind = vec![

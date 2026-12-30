@@ -8,7 +8,7 @@ use orca_core::market_ipc::MarketTick;
 use crate::charts::{ChartViewLayout, OrcaChartPanel};
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
-use crate::views::alpha::workspace::{render_code_badge, terminal_button};
+use crate::views::alpha::workspace::terminal_button;
 
 pub const MAX_DETACHED_CHARTS: usize = 4;
 
@@ -96,18 +96,28 @@ impl DetachedChartWindow {
         let pct_24h = self.pct_24h;
 
         Frame::NONE
-            .fill(theme.bar())
+            .fill(theme.panel())
             .stroke(Stroke::new(1.0, theme.line()))
-            .inner_margin(Margin::symmetric(8, 4))
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    render_code_badge(ui, theme, "DETACHED", 20.0, theme.accent());
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    Frame::NONE
+                        .fill(theme.brand_blue_tint())
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Detached")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme.s1()),
+                            );
+                        });
                     ui.label(
                         RichText::new(&self.symbol)
-                            .size(11.5)
+                            .size(12.5)
                             .strong()
-                            .monospace()
                             .color(theme.text()),
                     );
                     if let Some(price) = live_price {

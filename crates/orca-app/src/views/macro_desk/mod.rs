@@ -222,46 +222,48 @@ pub fn render_macro_desk_view(
 
     // Top control bar
     Frame::NONE
-        .fill(theme.bar_2())
+        .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(10, 6))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                 ui.label(
-                    RichText::new("MACRO & CORRELATION DESK")
-                        .size(12.0)
+                    RichText::new("Macro & Correlation")
+                        .size(14.0)
                         .strong()
-                        .color(theme.accent()),
+                        .color(theme.text()),
                 );
-                ui.separator();
+                ui.add_space(4.0);
 
                 let mut changed = false;
                 for preset in MacroBasketPreset::ALL {
                     let active = state.preset == preset;
                     let btn = egui::Button::new(
                         RichText::new(preset.label())
-                            .size(9.5)
+                            .size(11.0)
                             .strong()
-                            .monospace()
                             .color(if active {
-                                theme.on_accent()
+                                theme.primary_btn_fg()
                             } else {
                                 theme.text_2()
                             }),
                     )
                     .fill(if active {
-                        theme.accent()
+                        theme.primary_btn_bg()
                     } else {
                         theme.bar()
                     })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if active { theme.accent() } else { theme.line() },
-                    ))
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(btn).clicked() && !active {
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(egui::vec2(0.0, 26.0));
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                        && !active
+                    {
                         state.preset = preset;
                         state.selected_pair = None;
                         state.hidden_symbols.clear();
@@ -269,28 +271,33 @@ pub fn render_macro_desk_view(
                     }
                 }
 
-                ui.separator();
+                ui.add_space(4.0);
                 for horizon in CorrelationHorizon::ALL {
                     let active = state.horizon == horizon;
                     let btn = egui::Button::new(
                         RichText::new(horizon.label())
-                            .size(9.5)
+                            .size(10.5)
                             .strong()
-                            .monospace()
                             .color(if active {
-                                theme.accent()
+                                theme.s1()
                             } else {
                                 theme.muted()
                             }),
                     )
                     .fill(if active {
-                        theme.sel()
+                        theme.brand_blue_tint()
                     } else {
                         theme.bar()
                     })
-                    .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(btn).clicked() && !active {
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(egui::vec2(0.0, 26.0));
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                        && !active
+                    {
                         state.horizon = horizon;
                         changed = true;
                     }
@@ -302,32 +309,39 @@ pub fn render_macro_desk_view(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let refresh_btn = egui::Button::new(
-                        RichText::new("REFRESH")
-                            .size(9.5)
-                            .monospace()
+                        RichText::new("Refresh")
+                            .size(11.0)
+                            .strong()
                             .color(theme.text_2()),
                     )
                     .fill(theme.bar())
-                    .stroke(Stroke::new(1.0, theme.line()))
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(refresh_btn).clicked() {
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(egui::vec2(0.0, 26.0));
+                    if ui
+                        .add(refresh_btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         actions.push(MacroDeskAction::RefreshAll);
                     }
 
                     let quad_btn = egui::Button::new(
-                        RichText::new("LOAD 2x2 IN ALPHA")
-                            .size(9.5)
+                        RichText::new("Load 2×2 in Alpha")
+                            .size(11.0)
                             .strong()
-                            .monospace()
-                            .color(theme.on_accent()),
+                            .color(egui::Color32::WHITE),
                     )
-                    .fill(theme.accent())
-                    .stroke(Stroke::new(1.0, theme.accent()))
-                    .corner_radius(CornerRadius::same(2));
+                    .fill(theme.brand_blue())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(egui::vec2(0.0, 26.0));
                     if ui
                         .add(quad_btn)
-                        .on_hover_text("Load top 4 basket symbols into F2 Alpha 2x2 grid")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Load top 4 basket symbols into F2 Alpha 2×2 grid")
                         .clicked()
                     {
                         let syms: Vec<String> = state
@@ -341,7 +355,7 @@ pub fn render_macro_desk_view(
             });
         });
 
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 
     let series = state.build_series(inputs.catalog, inputs.ticks, inputs.offline_preview);
     let loaded_count = series
@@ -356,8 +370,8 @@ pub fn render_macro_desk_view(
 
     let fit_w = ui.available_width().max(320.0);
     let fit_h = ui.available_height().max(300.0);
-    let gap = 8.0_f32;
-    let regime_h = 104.0_f32;
+    let gap = 10.0_f32;
+    let regime_h = 128.0_f32;
     let matrix_h = correlation_matrix_card_height(matrix.labels.len(), state.selected_pair.is_some());
 
     if fit_w >= 980.0 && fit_h >= 520.0 {

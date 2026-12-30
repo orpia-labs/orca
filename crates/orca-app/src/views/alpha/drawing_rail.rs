@@ -16,10 +16,10 @@ use egui_charts::{
 use crate::theme::OrcaTheme;
 use crate::views::alpha::workspace;
 
-const RAIL_BTN_SIZE: Vec2 = vec2(28.0, 26.0);
-const RAIL_ICON_SIZE: f32 = 16.0;
-const FLYOUT_GAP: f32 = 4.0;
-const FLYOUT_ROW_HEIGHT: f32 = 24.0;
+const RAIL_BTN_SIZE: Vec2 = vec2(34.0, 32.0);
+const RAIL_ICON_SIZE: f32 = 18.0;
+const FLYOUT_GAP: f32 = 6.0;
+const FLYOUT_ROW_HEIGHT: f32 = 28.0;
 const GLYPH_CELL_SIZE: f32 = 34.0;
 const GLYPH_COLUMNS: usize = 7;
 
@@ -576,21 +576,23 @@ fn rail_btn(
 ) -> egui::Response {
     let mut btn = icon
         .as_button_square(RAIL_ICON_SIZE)
-        .corner_radius(CornerRadius::same(2))
+        .corner_radius(CornerRadius::same(6))
         .min_size(RAIL_BTN_SIZE)
         .selected(selected);
     if selected {
         btn = btn
-            .fill(theme.sel())
-            .stroke(Stroke::new(1.0, theme.accent_dim()));
+            .fill(theme.brand_blue_tint())
+            .stroke(Stroke::NONE);
     } else {
         btn = btn.frame_when_inactive(false);
     }
-    let resp = ui.add(btn);
+    let resp = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
     if has_submenu && ui.is_rect_visible(resp.rect) {
-        let br = resp.rect.right_bottom() - vec2(1.5, 1.5);
+        let br = resp.rect.right_bottom() - vec2(2.0, 2.0);
         let tri = vec![br, br - vec2(4.0, 0.0), br - vec2(0.0, 4.0)];
-        let color = if selected || resp.hovered() {
+        let color = if selected {
+            theme.s1()
+        } else if resp.hovered() {
             theme.text_2()
         } else {
             theme.muted()
@@ -623,8 +625,8 @@ fn show_flyout_popup(
     let frame = Frame::NONE
         .fill(theme.panel())
         .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(6));
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(8));
     let popup = Popup::new(id, ctx.clone(), anchor, ui.layer_id())
         .open_memory(None)
         .align(RectAlign::RIGHT_START)
@@ -1362,7 +1364,7 @@ fn render_glyph_grid(
                     ui.allocate_exact_size(Vec2::splat(GLYPH_CELL_SIZE), Sense::click());
                 if resp.hovered() {
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(2), theme.sel());
+                        .rect_filled(rect, CornerRadius::same(6), theme.sel());
                 }
                 let tool = if id.starts_with("sticker:") {
                     DrawingToolType::Sticker
@@ -1407,16 +1409,16 @@ fn flyout_row(
     if ui.is_rect_visible(rect) {
         if selected {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(2), theme.sel());
+                .rect_filled(rect, CornerRadius::same(6), theme.sel());
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(2),
+                CornerRadius::same(6),
                 Stroke::new(1.0, theme.accent_dim()),
                 egui::StrokeKind::Inside,
             );
         } else if resp.hovered() {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+                .rect_filled(rect, CornerRadius::same(6), theme.bar_2());
         }
 
         let fg = if danger {

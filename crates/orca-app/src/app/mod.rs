@@ -49,9 +49,9 @@ use crate::charts::{
 use crate::shell::{
     command_bar_id, handle_frameless_window_chrome, paint_frameless_window_border,
     parse_command_with_symbols, render_command_bar, render_custom_titlebar, render_fkeys,
-    render_login_overlay_chrome, render_status_line, CommandAction, FKeysAction, StatusAction,
-    TopBarAction, ViewId, WindowGeometryPrefs, LOGIN_WINDOW_SIZE, OFFLINE_WINDOW_SIZE,
-    PRIORITY_SYMBOLS, TERMINAL_MIN_SIZE, TERMINAL_WINDOW_SIZE,
+    render_login_overlay_chrome, CommandAction, FKeysAction, TopBarAction, TopBarFeedStatus,
+    ViewId, WindowGeometryPrefs, LOGIN_WINDOW_SIZE, OFFLINE_WINDOW_SIZE, PRIORITY_SYMBOLS,
+    TERMINAL_MIN_SIZE, TERMINAL_WINDOW_SIZE,
 };
 use crate::theme::{DarkSurface, OrcaTheme, ThemePreference};
 use crate::views::alpha::{
@@ -71,7 +71,10 @@ use crate::views::alpha::{
     },
     screener::{render_screener_panel, ScreenerFilter},
     sidebar_news::{render_alpha_news_sidebar, SidebarNewsAction},
-    sidebar_watchlist::{render_alpha_watchlist_sidebar, SidebarWatchlistAction},
+    sidebar_watchlist::{
+        render_alpha_watchlist_sidebar, AlphaWatchlistSidebarState, SidebarWatchlistAction,
+    },
+    sidebar_watchlist_details::WatchlistDetailsContext,
     split::{
         render_split_grid, AlphaSplitState, SplitGridMode, SplitLayoutPrefs, SplitPaneAction,
         SplitSyncField,
@@ -132,8 +135,8 @@ const LAST_CHART_KEY: &str = "orca_last_chart";
 const ALPHA_CHART_PREFS_KEY: &str = "orca_alpha_chart_prefs_v1";
 const RECENT_SYMBOLS_KEY: &str = "orca_recent_symbols_v1";
 const MAX_RECENT_SYMBOLS: usize = 8;
-const MAX_CONCURRENT_DAILY_CHANGE: usize = 4;
-const MAX_DAILY_CHANGE_QUEUE: usize = 80;
+const MAX_CONCURRENT_DAILY_CHANGE: usize = 8;
+const MAX_DAILY_CHANGE_QUEUE: usize = 240;
 const STARTUP_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone)]
@@ -296,7 +299,7 @@ pub struct OrcaApp {
     alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState,
     alpha_sidebar: Option<SidebarTab>,
     alpha_bottom_panel: Option<BottomTab>,
-    alpha_watchlist_filter: String,
+    alpha_watchlist: AlphaWatchlistSidebarState,
     alpha_study_catalog: Vec<String>,
     alpha_study_filter: String,
     alpha_loaded_drawings: std::collections::HashSet<String>,
@@ -378,6 +381,7 @@ impl OrcaApp {
     }
 
     pub fn with_core(core: Arc<CoreServices>, ctx: &egui::Context) -> Self {
+        crate::theme::install_system_ui_fonts(ctx);
         let theme = OrcaTheme::load_from_db(core.db());
         sync_theme_to_egui(ctx, &theme);
 
@@ -596,7 +600,7 @@ impl OrcaApp {
             alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState::default(),
             alpha_sidebar: None,
             alpha_bottom_panel: None,
-            alpha_watchlist_filter: String::new(),
+            alpha_watchlist: AlphaWatchlistSidebarState::default(),
             alpha_study_catalog: OrcaChartPanel::available_studies(),
             alpha_study_filter: String::new(),
             alpha_loaded_drawings: std::collections::HashSet::new(),

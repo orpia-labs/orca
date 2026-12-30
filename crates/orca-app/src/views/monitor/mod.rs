@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
 use orca_core::{market_ipc::MarketTick, treasury::TreasuryQuote, RepaintHook};
 use serde_json::Value;
 
@@ -57,7 +57,7 @@ const TREASURY_INTERVAL: Duration = Duration::from_secs(30);
 pub const DAILY_CHANGE_BASIS: &str = "Cached hourly baseline (approx.)";
 const DAILY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const DAILY_CACHE_RETRY_TTL: Duration = Duration::from_secs(5 * 60);
-const DAILY_CACHE_MAX_SYMBOLS: usize = 500;
+const DAILY_CACHE_MAX_SYMBOLS: usize = 1600;
 const MACRO_BENCHMARK_SYMBOLS: &[&str] = &["DXY", "FH_SPX500", "XTIUSD", "XAUUSD", "FH_NAS100"];
 
 #[derive(Debug, Clone)]
@@ -1037,64 +1037,80 @@ fn render_quick_chart_panel(
         24.0,
         &mut ctx,
         |ui, (chart_panel, actions)| {
-            // Segmented quick symbols + UNIV button matching ChartHeader.tsx:484-503
+            // Segmented quick symbols + UNIV button
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
                 for (sym, label) in &quick_syms {
                     let active = sym.eq_ignore_ascii_case(active_symbol);
                     let btn = egui::Button::new(
                         RichText::new(*label)
-                            .size(10.0)
+                            .size(10.5)
                             .strong()
-                            .monospace()
-                            .color(if active { theme.on_accent() } else { theme.muted() }),
+                            .color(if active { theme.s1() } else { theme.muted() }),
                     )
-                    .fill(if active { theme.accent() } else { theme.panel() })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if active { theme.accent() } else { theme.line() },
-                    ))
-                    .corner_radius(CornerRadius::ZERO);
-                    if ui.add(btn).on_hover_text(format!("Switch chart to {sym}")).clicked() {
+                    .fill(if active {
+                        theme.brand_blue_tint()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("Switch chart to {sym}"))
+                        .clicked()
+                    {
                         actions.push(MonitorAction::SelectSymbol(sym.clone()));
                     }
                 }
                 let univ_btn = egui::Button::new(
-                    RichText::new("v UNIV")
-                        .size(9.5)
+                    RichText::new("More ▾")
+                        .size(10.0)
                         .strong()
-                        .monospace()
                         .color(theme.text_2()),
                 )
                 .fill(theme.bar())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::ZERO);
-                if ui.add(univ_btn).clicked() {
+                .corner_radius(CornerRadius::same(6));
+                if ui
+                    .add(univ_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     actions.push(MonitorAction::OpenUniverse);
                 }
             });
 
-            // Segmented timeframes: 1M, 5M, 15M, 1H, 4H
+            // Segmented timeframes: 1m, 5m, 15m, 1h, 4h
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for (label, tf_val) in
-                    [("1M", "1"), ("5M", "5"), ("15M", "15"), ("1H", "60"), ("4H", "240")]
+                    [("1m", "1"), ("5m", "5"), ("15m", "15"), ("1h", "60"), ("4h", "240")]
                 {
                     let active = active_tf == tf_val;
                     let btn = egui::Button::new(
                         RichText::new(label)
-                            .size(10.0)
+                            .size(10.5)
                             .strong()
-                            .monospace()
-                            .color(if active { theme.on_accent() } else { theme.muted() }),
+                            .color(if active {
+                                theme.primary_btn_fg()
+                            } else {
+                                theme.muted()
+                            }),
                     )
-                    .fill(if active { theme.accent() } else { theme.panel() })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if active { theme.accent() } else { theme.line() },
-                    ))
-                    .corner_radius(CornerRadius::ZERO);
-                    if ui.add(btn).clicked() {
+                    .fill(if active {
+                        theme.primary_btn_bg()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         actions.push(MonitorAction::SelectTimeframe(tf_val.to_string()));
                     }
                 }
@@ -1131,23 +1147,25 @@ fn render_quick_chart_panel(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if width >= 680.0 {
                     ui.label(
-                        RichText::new("L2 REALTIME")
-                            .size(9.5)
-                            .monospace()
+                        RichText::new("Live Feed")
+                            .size(10.0)
                             .color(theme.muted()),
                     );
                 }
                 let detach_btn = egui::Button::new(
-                    RichText::new("DETACH")
-                        .size(9.5)
+                    RichText::new("Detach")
+                        .size(10.0)
                         .strong()
-                        .monospace()
-                        .color(theme.accent()),
+                        .color(theme.s1()),
                 )
-                .fill(theme.panel())
-                .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(2));
-                if ui.add(detach_btn).clicked() {
+                .fill(theme.brand_blue_tint())
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6));
+                if ui
+                    .add(detach_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     actions.push(MonitorAction::DetachChart {
                         symbol: active_symbol.to_string(),
                         timeframe: active_tf.to_string(),
@@ -1233,22 +1251,22 @@ pub(crate) fn render_filter_chip(
 ) -> egui::Response {
     let btn = egui::Button::new(
         RichText::new(label)
-            .size(10.0)
+            .size(10.5)
             .strong()
-            .monospace()
             .color(if active {
-                theme.on_accent()
+                theme.primary_btn_fg()
             } else {
                 theme.text_2()
             }),
     )
-    .fill(if active { theme.accent() } else { theme.bar() })
-    .stroke(Stroke::new(
-        1.0,
-        if active { theme.accent() } else { theme.line() },
-    ))
-    .corner_radius(CornerRadius::same(2));
-    ui.add(btn)
+    .fill(if active {
+        theme.primary_btn_bg()
+    } else {
+        theme.bar()
+    })
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(10));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1258,8 +1276,8 @@ pub(crate) fn render_monitor_panel<S, H, B>(
     width: f32,
     height: f32,
     code: &str,
-    is_primary: bool,
-    top_amber_accent: bool,
+    _is_primary: bool,
+    _top_amber_accent: bool,
     header_height: f32,
     state: &mut S,
     add_header: impl FnOnce(&mut egui::Ui, &mut S) -> H,
@@ -1267,15 +1285,15 @@ pub(crate) fn render_monitor_panel<S, H, B>(
 ) -> (H, B) {
     let w = width.max(80.0);
     let h = height.max(header_height + 24.0);
-    let accent_h = if top_amber_accent { 2.0 } else { 0.0 };
+    let hdr_h = header_height.max(28.0);
     let (panel_rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     ui.painter()
-        .rect_filled(panel_rect, CornerRadius::same(3), theme.panel());
+        .rect_filled(panel_rect, CornerRadius::same(8), theme.panel());
 
     let inner_rect = panel_rect.shrink(1.0);
     let inner_w = inner_rect.width().max(1.0);
     let inner_h = inner_rect.height().max(1.0);
-    let body_h = (inner_h - header_height - accent_h).max(20.0);
+    let body_h = (inner_h - hdr_h).max(20.0);
 
     let mut panel_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1286,58 +1304,35 @@ pub(crate) fn render_monitor_panel<S, H, B>(
     panel_ui.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
     panel_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
-    if top_amber_accent {
-        let (accent_rect, _) =
-            panel_ui.allocate_exact_size(egui::vec2(inner_w, accent_h), Sense::hover());
-        panel_ui
-            .painter()
-            .rect_filled(accent_rect, CornerRadius::ZERO, theme.accent());
-    }
-
-    // Flush panel header (.ph)
+    // Clean TradingView-style card header
     let (hdr_rect, _) =
-        panel_ui.allocate_exact_size(egui::vec2(inner_w, header_height), Sense::hover());
-    let hdr_bg = if is_primary { theme.bar() } else { theme.bar_2() };
-    panel_ui
-        .painter()
-        .rect_filled(hdr_rect, CornerRadius::ZERO, hdr_bg);
+        panel_ui.allocate_exact_size(egui::vec2(inner_w, hdr_h), Sense::hover());
     panel_ui.painter().line_segment(
         [
-            Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
-            Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
+            Pos2::new(hdr_rect.left() + 8.0, hdr_rect.bottom()),
+            Pos2::new(hdr_rect.right() - 8.0, hdr_rect.bottom()),
         ],
-        Stroke::new(1.0, theme.line()),
+        Stroke::new(1.0, theme.line_2()),
     );
 
-    // Left flush .code block matching globals.css:198
     let code_galley = panel_ui.painter().layout_no_wrap(
         code.to_string(),
-        egui::FontId::monospace(10.5),
-        theme.accent(),
+        egui::FontId::proportional(11.5),
+        theme.text(),
     );
-    let code_w = (code_galley.size().x + 14.0).max(40.0).min(inner_w);
-    let code_rect = Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, header_height));
-    panel_ui
-        .painter()
-        .rect_filled(code_rect, CornerRadius::ZERO, theme.code_bg());
-    panel_ui.painter().line_segment(
-        [
-            Pos2::new(code_rect.right(), code_rect.top()),
-            Pos2::new(code_rect.right(), code_rect.bottom()),
-        ],
-        Stroke::new(1.0, theme.line()),
-    );
+    let title_x = hdr_rect.left() + 10.0;
+    let title_right = (title_x + code_galley.size().x).min(hdr_rect.right() - 8.0);
     panel_ui.painter().galley(
         Pos2::new(
-            code_rect.center().x - code_galley.size().x * 0.5,
-            code_rect.center().y - code_galley.size().y * 0.5,
+            title_x,
+            hdr_rect.center().y - code_galley.size().y * 0.5,
         ),
         code_galley,
-        theme.accent(),
+        theme.text(),
     );
 
-    let hdr_left = (code_rect.right() + 6.0).min(hdr_rect.right());
-    let hdr_right = (hdr_rect.right() - 6.0).max(hdr_left);
+    let hdr_left = (title_right + 10.0).min(hdr_rect.right());
+    let hdr_right = (hdr_rect.right() - 8.0).max(hdr_left);
     let inner_hdr_rect = Rect::from_min_max(
         Pos2::new(hdr_left, hdr_rect.top()),
         Pos2::new(hdr_right, hdr_rect.bottom()),
@@ -1370,7 +1365,7 @@ pub(crate) fn render_monitor_panel<S, H, B>(
 
     ui.painter().rect_stroke(
         panel_rect,
-        CornerRadius::same(3),
+        CornerRadius::same(8),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );

@@ -227,7 +227,7 @@ pub fn render_screener_panel(
                 let resp = Frame::NONE
                     .fill(fill)
                     .stroke(Stroke::new(0.8, stroke_color))
-                    .corner_radius(CornerRadius::same(2))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(6, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

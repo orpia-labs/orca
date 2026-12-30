@@ -7,11 +7,11 @@ use super::super::Feed;
 
 const WINDOW: usize = 13;
 const INVENTORY: [(&str, &str); 5] = [
-    ("WCESTUS1", "Minyak mentah AS, non-SPR"),
-    ("WCRSTUS1", "Minyak mentah AS, total"),
-    ("WCSSTUS1", "Cadangan strategis SPR"),
-    ("WDISTUS1", "Distilat bahan bakar AS"),
-    ("WGFSTUS1", "Bensin jadi AS"),
+    ("WCESTUS1", "US Crude Oil (ex-SPR)"),
+    ("WCRSTUS1", "US Crude Oil (Total)"),
+    ("WCSSTUS1", "US Strategic Petroleum Reserve"),
+    ("WDISTUS1", "US Distillate Fuel Oil"),
+    ("WGFSTUS1", "US Finished Motor Gasoline"),
 ];
 
 #[derive(Debug, PartialEq, Clone)]
@@ -121,7 +121,7 @@ pub(super) fn group(feed: Feed, rows: &[EnergyRecord]) -> Vec<Series> {
             id: last.series_id.clone(),
             region: last.region.clone(),
             unit: if kbbl {
-                "juta bbl".into()
+                "M bbl".into()
             } else {
                 last.unit.clone()
             },

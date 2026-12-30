@@ -324,10 +324,11 @@ fn alpha_view_keeps_orca_shell_chrome_and_healthy_chart_rect() {
         );
         assert!(full.width() > size.x - 200.0, "{full:?}");
         // Screen rect includes the 28px custom frameless titlebar inside the 680px min viewport height.
-        assert!(full.height() > 310.0, "{full:?}");
+        let min_h = if size.y >= 720.0 { 310.0 } else { 285.0 };
+        assert!(full.height() > min_h, "{full:?}");
         assert_eq!(
             app.chart_panel.chart().config().background_color,
-            app.theme.bg()
+            app.theme.canvas()
         );
     }
 
@@ -1167,7 +1168,7 @@ fn alpha_drawing_toolbar_exposes_long_short_glyphs_and_hides_unsupported_tools()
     ctx.run_ui(input, |ui| app.render_alpha_view(ui, &ctx))
         .drop_without_applying_deltas();
     let shown_left = app.chart_panel.chart().get_rendered_price_rect().left();
-    assert!((workspace::DRAWING_RAIL_WIDTH - 38.0).abs() < f32::EPSILON);
+    assert!((workspace::DRAWING_RAIL_WIDTH - 46.0).abs() < f32::EPSILON);
     assert!(
         (shown_left - workspace::DRAWING_RAIL_WIDTH).abs() < 4.0,
         "restored rail should sit at DRAWING_RAIL_WIDTH, got left={shown_left}"

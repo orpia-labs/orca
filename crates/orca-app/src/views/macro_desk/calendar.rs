@@ -1,5 +1,8 @@
 use chrono::Utc;
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, TextEdit};
+use egui::{
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, RichText, Sense, Stroke,
+    TextEdit,
+};
 
 use super::analytics::{format_countdown, next_high_impact_event};
 use super::MacroDeskAction;
@@ -12,7 +15,7 @@ use crate::views::monitor::models::{
 fn clean_metric(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "—" {
-        "-"
+        "—"
     } else {
         trimmed
     }
@@ -22,8 +25,8 @@ fn impact_colors(theme: &OrcaTheme, impact: CalendarImpact) -> (Color32, Color32
     match impact {
         CalendarImpact::High => (theme.down(), theme.down_bg()),
         CalendarImpact::Medium => (theme.warn(), theme.warn_bg()),
-        CalendarImpact::Low => (theme.text_2(), theme.bar_2()),
-        CalendarImpact::Unknown => (theme.muted(), theme.bar_2()),
+        CalendarImpact::Low => (theme.text_2(), theme.bar()),
+        CalendarImpact::Unknown => (theme.muted(), theme.bar()),
     }
 }
 
@@ -31,15 +34,13 @@ fn impact_pill(ui: &mut egui::Ui, theme: &OrcaTheme, impact: CalendarImpact) {
     let (fg, bg) = impact_colors(theme, impact);
     Frame::NONE
         .fill(bg)
-        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(2))
-        .inner_margin(Margin::symmetric(4, 1))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(5, 2))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(impact.as_str())
-                    .size(8.5)
+                    .size(9.0)
                     .strong()
-                    .monospace()
                     .color(fg),
             );
         });
@@ -101,15 +102,15 @@ pub fn render_calendar_desk_card(
 
     let (card_rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(card_rect, CornerRadius::same(3), theme.panel());
+    p.rect_filled(card_rect, CornerRadius::same(10), theme.panel());
     p.rect_stroke(
         card_rect,
-        CornerRadius::same(3),
+        CornerRadius::same(10),
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
 
-    let inner_rect = card_rect.shrink2(egui::vec2(10.0, 8.0));
+    let inner_rect = card_rect.shrink2(egui::vec2(12.0, 10.0));
     let inner_w = inner_rect.width().max(200.0);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -121,53 +122,72 @@ pub fn render_calendar_desk_card(
 
     // Header
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(
-            RichText::new("ECONOMIC CALENDAR DESK")
-                .size(10.5)
+            RichText::new("Economic Calendar")
+                .size(13.0)
                 .strong()
-                .color(theme.accent()),
+                .color(theme.text()),
         );
-        ui.label(
-            RichText::new(format!("{}/{}", filtered.len(), items.len()))
-                .size(9.5)
-                .monospace()
-                .color(theme.muted()),
-        );
+        Frame::NONE
+            .fill(theme.bar())
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(7, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{}/{}", filtered.len(), items.len()))
+                        .size(10.0)
+                        .monospace()
+                        .color(theme.muted()),
+                );
+            });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let btn = egui::Button::new(
-                RichText::new("REFRESH")
-                    .size(9.5)
-                    .monospace()
+                RichText::new("Refresh")
+                    .size(10.5)
+                    .strong()
                     .color(theme.text_2()),
             )
             .fill(theme.bar())
-            .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2));
-            if ui.add(btn).clicked() {
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(0.0, 24.0));
+            if ui
+                .add(btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 actions.push(MacroDeskAction::RefreshCalendar);
             }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
     // Next High-Impact release spotlight banner
     if let Some((ev, delta_secs)) = next_high_impact_event(items, now_ms) {
         let (imp_fg, imp_bg) = impact_colors(theme, ev.impact);
         Frame::NONE
             .fill(imp_bg)
-            .stroke(Stroke::new(1.0, imp_fg.gamma_multiply(0.55)))
-            .corner_radius(CornerRadius::same(2))
-            .inner_margin(Margin::symmetric(8, 5))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.set_min_width((inner_w - 18.0).max(120.0));
+                ui.set_min_width((inner_w - 20.0).max(120.0));
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format_countdown(delta_secs))
-                            .size(11.0)
-                            .strong()
-                            .monospace()
-                            .color(imp_fg),
-                    );
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    Frame::NONE
+                        .fill(theme.panel())
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format_countdown(delta_secs))
+                                    .size(10.5)
+                                    .strong()
+                                    .monospace()
+                                    .color(imp_fg),
+                            );
+                        });
                     impact_pill(ui, theme, ev.impact);
                     let ccy = ev
                         .currency
@@ -176,15 +196,14 @@ pub fn render_calendar_desk_card(
                         .unwrap_or("GLB");
                     ui.label(
                         RichText::new(ccy.to_ascii_uppercase())
-                            .size(9.5)
+                            .size(10.0)
                             .strong()
-                            .monospace()
                             .color(theme.text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(&ev.time_label)
-                                .size(9.0)
+                                .size(9.5)
                                 .monospace()
                                 .color(theme.muted()),
                         );
@@ -192,63 +211,72 @@ pub fn render_calendar_desk_card(
                 });
                 ui.label(
                     RichText::new(&ev.title)
-                        .size(11.0)
+                        .size(12.5)
                         .strong()
                         .color(theme.text()),
                 );
-                ui.label(
-                    RichText::new(format!(
-                        "FCST {}  ·  PREV {}",
-                        clean_metric(&ev.forecast),
-                        clean_metric(&ev.previous),
-                    ))
-                    .size(9.5)
-                    .monospace()
-                    .color(theme.text_2()),
-                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new(format!("Fcst {}", clean_metric(&ev.forecast)))
+                            .size(10.0)
+                            .monospace()
+                            .color(theme.text_2()),
+                    );
+                    ui.label(
+                        RichText::new(format!("Prev {}", clean_metric(&ev.previous)))
+                            .size(10.0)
+                            .monospace()
+                            .color(theme.muted()),
+                    );
+                });
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
     // Filters row
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         for (imp, lbl) in [
-            (None, "ALL"),
-            (Some(CalendarImpact::High), "HIGH"),
-            (Some(CalendarImpact::Medium), "MED"),
+            (None, "All"),
+            (Some(CalendarImpact::High), "High"),
+            (Some(CalendarImpact::Medium), "Medium"),
         ] {
             let active = filter.impact == imp;
             let btn = egui::Button::new(
                 RichText::new(lbl)
-                    .size(9.5)
-                    .monospace()
+                    .size(10.5)
                     .strong()
                     .color(if active {
-                        theme.accent()
+                        theme.primary_btn_fg()
                     } else {
-                        theme.muted()
+                        theme.text_2()
                     }),
             )
             .fill(if active {
-                theme.sel()
+                theme.primary_btn_bg()
             } else {
-                Color32::TRANSPARENT
+                theme.bar()
             })
-            .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2));
-            if ui.add(btn).clicked() {
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(0.0, 26.0));
+            if ui
+                .add(btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 filter.impact = imp;
             }
         }
 
-        let selected_country = filter.country.as_deref().unwrap_or("ALL CCY");
+        let selected_country = filter.country.as_deref().unwrap_or("All CCY");
         egui::ComboBox::from_id_salt("orca_macro_calendar_country")
-            .selected_text(selected_country)
-            .width(74.0)
+            .selected_text(RichText::new(selected_country).size(10.5))
+            .width(80.0)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(filter.country.is_none(), "ALL CCY")
+                    .selectable_label(filter.country.is_none(), "All CCY")
                     .clicked()
                 {
                     filter.country = None;
@@ -264,20 +292,39 @@ pub fn render_calendar_desk_card(
                 }
             });
 
-        let search_w = (inner_w - 224.0).clamp(90.0, 260.0);
+        let clear_w = if query.is_empty() { 0.0 } else { 24.0 };
+        let search_w = (inner_w - 260.0 - clear_w).clamp(90.0, 240.0);
         ui.add_sized(
-            [search_w, 20.0],
-            TextEdit::singleline(query).hint_text("Search events..."),
+            [search_w, 26.0],
+            TextEdit::singleline(query)
+                .hint_text("Search events…")
+                .margin(Margin::symmetric(8, 5))
+                .font(egui::FontId::proportional(11.0)),
         );
+        if clear_w > 0.0 {
+            let clr = egui::Button::new(RichText::new("×").size(12.0).color(theme.muted()))
+                .fill(theme.bar())
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(22.0, 26.0));
+            if ui
+                .add(clr)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Clear search")
+                .clicked()
+            {
+                query.clear();
+            }
+        }
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
     // Column widths & header row
-    let col_time = 74.0_f32;
-    let col_ccy = 34.0_f32;
-    let col_imp = 38.0_f32;
+    let col_time = 68.0_f32;
+    let col_ccy = 36.0_f32;
+    let col_imp = 42.0_f32;
     let col_num = 52.0_f32;
-    let col_gap = 4.0_f32;
+    let col_gap = 6.0_f32;
     let row_pad_x = 6.0_f32;
     let col_event = (inner_w
         - col_time
@@ -289,10 +336,14 @@ pub fn render_calendar_desk_card(
         - 8.0)
         .max(80.0);
 
-    let hdr_h = 20.0_f32;
+    let hdr_h = 24.0_f32;
     let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, hdr_h), Sense::hover());
     ui.painter()
-        .rect_filled(hdr_rect, CornerRadius::same(2), theme.bar_2());
+        .rect_filled(hdr_rect, CornerRadius::same(6), theme.bar_2());
+    ui.painter().line_segment(
+        [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+        Stroke::new(1.0, theme.line()),
+    );
     let hdr_inner = hdr_rect.shrink2(egui::vec2(row_pad_x, 0.0));
     let mut hdr_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -304,26 +355,26 @@ pub fn render_calendar_desk_card(
         &mut hdr_ui,
         col_time,
         hdr_h,
-        RichText::new("TIME").size(9.0).strong().color(theme.muted()),
+        RichText::new("TIME").size(10.0).strong().color(theme.muted()),
     );
     render_cell_left(
         &mut hdr_ui,
         col_ccy,
         hdr_h,
-        RichText::new("CCY").size(9.0).strong().color(theme.muted()),
+        RichText::new("CCY").size(10.0).strong().color(theme.muted()),
     );
     render_cell_left(
         &mut hdr_ui,
         col_imp,
         hdr_h,
-        RichText::new("IMP").size(9.0).strong().color(theme.muted()),
+        RichText::new("IMP").size(10.0).strong().color(theme.muted()),
     );
     render_cell_left(
         &mut hdr_ui,
         col_event,
         hdr_h,
         RichText::new("EVENT")
-            .size(9.0)
+            .size(10.0)
             .strong()
             .color(theme.muted()),
     );
@@ -331,45 +382,48 @@ pub fn render_calendar_desk_card(
         &mut hdr_ui,
         col_num,
         hdr_h,
-        RichText::new("ACT").size(9.0).strong().color(theme.muted()),
+        RichText::new("ACTUAL")
+            .size(10.0)
+            .strong()
+            .color(theme.muted()),
     );
     render_cell_right(
         &mut hdr_ui,
         col_num,
         hdr_h,
-        RichText::new("FCST").size(9.0).strong().color(theme.muted()),
+        RichText::new("FCST").size(10.0).strong().color(theme.muted()),
     );
     render_cell_right(
         &mut hdr_ui,
         col_num,
         hdr_h,
-        RichText::new("PREV").size(9.0).strong().color(theme.muted()),
+        RichText::new("PREV").size(10.0).strong().color(theme.muted()),
     );
 
-    ui.add_space(2.0);
     let table_h = ui.available_height().max(90.0);
     egui::ScrollArea::vertical()
         .id_salt("orca_macro_calendar_scroll")
         .max_height(table_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             if filtered.is_empty() {
-                ui.add_space(16.0);
+                ui.add_space(18.0);
                 ui.label(
                     RichText::new(if items.is_empty() {
-                        "No calendar events loaded yet. Press REFRESH or sign in to sync."
+                        "No calendar events loaded yet. Press Refresh or sign in to sync."
                     } else {
                         "No events match the active filters."
                     })
-                    .size(10.5)
+                    .size(11.0)
                     .color(theme.muted()),
                 );
                 return;
             }
 
-            let row_h = 22.0_f32;
+            let row_h = 32.0_f32;
             let row_w = ui.available_width().max(200.0);
-            for (idx, item) in filtered.into_iter().enumerate() {
+            for item in filtered {
                 let phase = calendar_item_phase(item, now_ms);
                 let time_col = match phase {
                     CalendarPhase::Upcoming => theme.text_2(),
@@ -381,30 +435,25 @@ pub fn render_calendar_desk_card(
                     .currency
                     .as_deref()
                     .or(item.country.as_deref())
-                    .unwrap_or("-")
+                    .unwrap_or("—")
                     .to_ascii_uppercase();
                 let actual_txt = clean_metric(&item.actual);
-                let actual_col = if actual_txt == "-" {
+                let actual_col = if actual_txt == "—" {
                     theme.muted()
                 } else {
-                    theme.accent()
+                    theme.s1()
                 };
 
                 let (row_rect, row_resp) =
                     ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::hover());
-                if idx % 2 == 1 {
-                    ui.painter().rect_filled(
-                        row_rect,
-                        CornerRadius::ZERO,
-                        theme.bar_2().gamma_multiply(0.35),
-                    );
-                } else if row_resp.hovered() {
-                    ui.painter().rect_filled(
-                        row_rect,
-                        CornerRadius::ZERO,
-                        theme.bar_2().gamma_multiply(0.55),
-                    );
+                let p = ui.painter();
+                if row_resp.hovered() {
+                    p.rect_filled(row_rect, CornerRadius::same(6), theme.bar_2());
                 }
+                p.line_segment(
+                    [row_rect.left_bottom(), row_rect.right_bottom()],
+                    Stroke::new(1.0, theme.line_2()),
+                );
 
                 let row_inner = row_rect.shrink2(egui::vec2(row_pad_x, 0.0));
                 let mut row_ui = ui.new_child(
@@ -420,7 +469,7 @@ pub fn render_calendar_desk_card(
                     col_time,
                     row_h,
                     RichText::new(&item.time_label)
-                        .size(9.0)
+                        .size(10.0)
                         .monospace()
                         .color(time_col),
                 );
@@ -429,9 +478,8 @@ pub fn render_calendar_desk_card(
                     col_ccy,
                     row_h,
                     RichText::new(ccy)
-                        .size(9.5)
+                        .size(10.0)
                         .strong()
-                        .monospace()
                         .color(theme.text()),
                 );
                 row_ui.allocate_ui_with_layout(
@@ -443,14 +491,15 @@ pub fn render_calendar_desk_card(
                     &mut row_ui,
                     col_event,
                     row_h,
-                    RichText::new(&item.title).size(10.0).color(theme.text()),
+                    RichText::new(&item.title).size(11.5).color(theme.text()),
                 );
                 render_cell_right(
                     &mut row_ui,
                     col_num,
                     row_h,
                     RichText::new(actual_txt)
-                        .size(9.0)
+                        .size(10.5)
+                        .strong()
                         .monospace()
                         .color(actual_col),
                 );
@@ -459,7 +508,7 @@ pub fn render_calendar_desk_card(
                     col_num,
                     row_h,
                     RichText::new(clean_metric(&item.forecast))
-                        .size(9.0)
+                        .size(10.5)
                         .monospace()
                         .color(theme.text_2()),
                 );
@@ -468,7 +517,7 @@ pub fn render_calendar_desk_card(
                     col_num,
                     row_h,
                     RichText::new(clean_metric(&item.previous))
-                        .size(9.0)
+                        .size(10.5)
                         .monospace()
                         .color(theme.muted()),
                 );

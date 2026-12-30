@@ -338,7 +338,7 @@ fn pill_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
     )
     .fill(bg)
     .stroke(Stroke::new(1.0, border))
-    .corner_radius(CornerRadius::same(2))
+    .corner_radius(CornerRadius::same(6))
     .min_size(vec2(26.0, 20.0))
 }
 
@@ -513,7 +513,7 @@ pub fn render_ai_agent_panel(
             Frame::NONE
                 .fill(theme.bar_2())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(6, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -622,7 +622,7 @@ pub fn render_ai_agent_panel(
         Frame::NONE
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, theme.line_2()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.set_min_width((ui.available_width() - 2.0).max(120.0));
@@ -657,7 +657,7 @@ pub fn render_ai_agent_panel(
         Frame::NONE
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, theme.line_2()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.label(
@@ -680,7 +680,7 @@ pub fn render_ai_agent_panel(
             Frame::NONE
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, vcol))
-                .corner_radius(CornerRadius::same(2))
+                .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(6, 4))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -719,7 +719,7 @@ pub fn render_ai_agent_panel(
         Frame::NONE
             .fill(theme.panel())
             .stroke(Stroke::new(1.0, theme.line_2()))
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1104,7 +1104,7 @@ pub fn render_ai_agent_panel(
                     .color(theme.text()),
             )
             .fill(theme.down())
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .min_size(vec2(btn_w, 26.0));
             if ui.add(stop_btn).clicked() {
                 action = Some(AiAgentPanelAction::Stop);
@@ -1118,7 +1118,7 @@ pub fn render_ai_agent_panel(
                     .color(theme.on_accent()),
             )
             .fill(theme.accent())
-            .corner_radius(CornerRadius::same(2))
+            .corner_radius(CornerRadius::same(6))
             .min_size(vec2(btn_w, 26.0));
             let has_prompt = !state.input.trim().is_empty();
             if ui.add_enabled(ready && has_prompt, send_btn).clicked()

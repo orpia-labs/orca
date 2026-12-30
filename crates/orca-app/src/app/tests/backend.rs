@@ -5,11 +5,11 @@ fn theme_resolved_dark_surface_matches_clear_color() {
     let mut theme = OrcaTheme::default();
     assert_eq!(
         theme.bg().to_normalized_gamma_f32(),
-        Color32::from_rgb(0x00, 0x00, 0x00).to_normalized_gamma_f32()
+        Color32::from_rgb(0x0c, 0x0f, 0x17).to_normalized_gamma_f32()
     );
     assert_eq!(
         theme.panel().to_normalized_gamma_f32(),
-        Color32::from_rgb(0x0f, 0x0f, 0x0f).to_normalized_gamma_f32()
+        Color32::from_rgb(0x13, 0x17, 0x22).to_normalized_gamma_f32()
     );
     theme.set_dark_surface(DarkSurface::PitchBlack);
     assert_eq!(
@@ -18,7 +18,7 @@ fn theme_resolved_dark_surface_matches_clear_color() {
     );
     assert_eq!(
         theme.panel().to_normalized_gamma_f32(),
-        Color32::from_rgb(0x07, 0x07, 0x07).to_normalized_gamma_f32()
+        Color32::from_rgb(0x0b, 0x0d, 0x12).to_normalized_gamma_f32()
     );
     theme.set_preference(ThemePreference::Light);
     assert_eq!(theme.resolved(), ResolvedTheme::Light);

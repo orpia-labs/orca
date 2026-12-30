@@ -1549,6 +1549,10 @@ impl OrcaApp {
                     self.select_symbol(resolved);
                     self.set_active_view(ViewId::Alpha);
                 }
+                HeatmapViewAction::OpenScreener => {
+                    self.alpha_bottom_panel = Some(BottomTab::Screener);
+                    self.set_active_view(ViewId::Alpha);
+                }
                 HeatmapViewAction::FetchSymbolLogos(syms) => {
                     self.spawn_symbol_logo_fetches(syms);
                 }

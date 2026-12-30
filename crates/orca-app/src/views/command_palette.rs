@@ -444,30 +444,40 @@ pub fn render_command_palette(
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(theme.panel())
-                .stroke(Stroke::new(1.0, theme.accent_dim()))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(12))
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.set_width(modal_w - 24.0);
-                    ui.set_max_width(modal_w - 24.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.set_width(modal_w - 28.0);
+                    ui.set_max_width(modal_w - 28.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("COMMAND PALETTE")
                                 .size(10.5)
                                 .strong()
-                                .monospace()
-                                .color(theme.accent()),
+                                .color(theme.muted()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("ESC").clicked() {
+                            let esc_btn = egui::Button::new(
+                                RichText::new("Esc")
+                                    .size(10.5)
+                                    .color(theme.muted()),
+                            )
+                            .fill(theme.bar())
+                            .stroke(Stroke::new(1.0, theme.line()))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui
+                                .add(esc_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 close_now = true;
                             }
                             ui.label(
                                 RichText::new("alert BTC 95000 · layout 2x2 · add rsi · wl fav · ask ai")
-                                    .size(9.5)
-                                    .monospace()
+                                    .size(10.0)
                                     .color(theme.muted()),
                             );
                         });
@@ -478,8 +488,9 @@ pub fn render_command_palette(
                         TextEdit::singleline(&mut state.query)
                             .id(input_id)
                             .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 8))
                             .hint_text("Type a command, layout, study, watchlist group, or symbol…")
-                            .font(egui::FontId::monospace(12.0)),
+                            .font(egui::FontId::proportional(13.0)),
                     );
                     if state.focus_requested {
                         edit_resp.request_focus();
@@ -495,12 +506,11 @@ pub fn render_command_palette(
                         .id_salt("orca_cmd_palette_list")
                         .max_height(280.0)
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.spacing_mut().item_spacing.y = 4.0;
                             if entries.is_empty() {
                                 ui.label(
-                                    RichText::new("No matching commands or symbols.")
-                                        .size(10.5)
-                                        .monospace()
+                                    RichText::new("No matching commands or symbols. Try a ticker like BTC or a command like layout 2x2.")
+                                        .size(11.5)
                                         .color(theme.muted()),
                                 );
                                 return;
@@ -509,35 +519,43 @@ pub fn render_command_palette(
                             for (idx, entry) in entries.iter().enumerate() {
                                 let selected = idx == state.selected_idx;
                                 let row_resp = Frame::NONE
-                                    .fill(if selected { theme.sel() } else { theme.bar_2() })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if selected { theme.accent() } else { theme.line_2() },
-                                    ))
-                                    .corner_radius(CornerRadius::same(3))
-                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .fill(if selected {
+                                        theme.brand_blue_tint()
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         let row_w = ui.available_width().max(160.0);
                                         ui.set_width(row_w);
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.spacing_mut().item_spacing.x = 10.0;
                                             Frame::NONE
-                                                .fill(theme.bar())
+                                                .fill(if selected {
+                                                    theme.panel()
+                                                } else {
+                                                    theme.bar()
+                                                })
                                                 .stroke(Stroke::new(1.0, theme.line()))
-                                                .corner_radius(CornerRadius::same(2))
-                                                .inner_margin(Margin::symmetric(5, 1))
+                                                .corner_radius(CornerRadius::same(5))
+                                                .inner_margin(Margin::symmetric(6, 2))
                                                 .show(ui, |ui| {
                                                     ui.label(
                                                         RichText::new(&entry.badge)
-                                                            .size(9.0)
+                                                            .size(9.5)
                                                             .strong()
-                                                            .monospace()
-                                                            .color(theme.accent()),
+                                                            .color(if selected {
+                                                                theme.s1()
+                                                            } else {
+                                                                theme.text_2()
+                                                            }),
                                                     );
                                                 });
                                             ui.label(
                                                 RichText::new(&entry.label)
-                                                    .size(11.0)
+                                                    .size(12.0)
                                                     .strong()
                                                     .color(theme.text()),
                                             );
@@ -546,7 +564,7 @@ pub fn render_command_palette(
                                                 |ui| {
                                                     ui.label(
                                                         RichText::new(&entry.detail)
-                                                            .size(9.5)
+                                                            .size(10.5)
                                                             .color(theme.muted()),
                                                     );
                                                 },
@@ -554,7 +572,8 @@ pub fn render_command_palette(
                                         });
                                     })
                                     .response
-                                    .interact(Sense::click());
+                                    .interact(Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if row_resp.hovered() {
                                     state.selected_idx = idx;
                                 }

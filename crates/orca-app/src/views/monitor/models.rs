@@ -501,7 +501,7 @@ pub fn row_from_treasury(quote: &TreasuryQuote) -> Option<WatchlistRow> {
         change_basis: quote
             .pct
             .filter(|v| v.is_finite())
-            .map(|_| "TradingView 24h".to_string()),
+            .map(|_| "24h".to_string()),
         high_24h: None,
         low_24h: None,
         volume_24h: None,
