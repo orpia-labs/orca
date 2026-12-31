@@ -142,7 +142,7 @@ jobs:
 
       - name: Upload release notes artifact
         if: steps.bump.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -285,7 +285,7 @@ jobs:
           }
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-release
           path: |
