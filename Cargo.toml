@@ -22,7 +22,7 @@ directories = "5"
 open = "5"
 pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "0c1fc750b2b12e13014366239e147a8adaed8fce" }
 egui = "0.37"
-eframe = "0.37"
+eframe = "0.38"
 egui-charts = { git = "https://github.com/userFRM/egui-charts", rev = "5ae0b6071e41fe3ff8e507e9dbfbaa498aa36593", features = ["color-emoji"] }
 piavm-abi = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
 piavm-ir = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
