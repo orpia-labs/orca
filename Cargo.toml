@@ -17,7 +17,7 @@ uuid = { version = "1", features = ["v4"] }
 url = "2.5.9"
 time = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 directories = "5"
 open = "5"
 pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "0c1fc750b2b12e13014366239e147a8adaed8fce" }
