@@ -4,6 +4,18 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.12.0] - 2026-12-31
+
+### Added
+
+- Upgraded PiaVM to v0.5.0 with universal `orca.draw(...)` and ergonomic `draw.*` host APIs exposing all 70+ native `egui-charts` drawing tools (Fibonacci retracement/extension, channels, pitchforks, long/short positions, anchored VWAP, volume profiles, callouts, price labels, on-chart tables, patterns, and zones) to both PiaScript and Pine Script.
+- Added built-in clean-room `SMC Suite` preset button in F2 Alpha `PIAVM STUDIO` (BOS/CHoCH, Order Blocks, Fair Value Gaps, Premium/Equilibrium/Discount zones, auto Fibonacci, Anchored VWAP, Strong/Weak High/Low rays, and live bias table) plus `Drawings` telemetry count.
+
+### Fixed
+
+- Fixed translucent Pine/PiaVM zone fills rendering invisible on dark themes due to double-premultiplied RGBA conversion (`parse_rgba_unmultiplied`).
+- Fixed borderless boxes being rejected by `egui-charts` validation (`stroke_width > 0.0`), wired `extend.left`/`extend.right` on boxes and lines, wired label backgrounds and box text colors, and prevented native PiaScript (`:=`, `color.new`) from being misrouted to the Pine parser.
+
 ## [3.11.0] - 2026-12-31
 
 ### Added
