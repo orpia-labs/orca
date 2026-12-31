@@ -6,8 +6,8 @@ use egui::{
 use orca_core::{daily_change::pct_change_from_baseline, market_ipc::MarketTick};
 
 use super::models::{
-    compute_market_movers, group_cross_assets, loaded_market_categories, row_from_tick,
-    split_symbol_label, WatchlistRow,
+    compute_market_movers, format_display_symbol, group_cross_assets, loaded_market_categories,
+    row_from_tick, split_symbol_label, WatchlistRow,
 };
 use super::{render_monitor_panel, DailyChangeCacheEntry, DAILY_CHANGE_BASIS};
 use crate::shell::{format_price, PRIORITY_SYMBOLS};
@@ -258,7 +258,7 @@ fn render_watchlist_row(
     groups: Option<&WatchlistGroupsState>,
     menu_op: &mut Option<RowContextOp>,
 ) -> bool {
-    let (base, badge) = split_symbol_label(&row.symbol);
+    let (base, badge) = format_display_symbol(&row.symbol);
     let last_price = tick
         .map(|t| t.p)
         .filter(|p| p.is_finite() && *p > 0.0)

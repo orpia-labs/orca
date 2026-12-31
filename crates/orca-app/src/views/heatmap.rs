@@ -9,7 +9,7 @@ use orca_core::market_ipc::MarketTick;
 
 use crate::theme::{OrcaTheme, ResolvedTheme};
 use crate::views::monitor::logos::{fallback_logo_badge, SymbolLogoCache};
-use crate::views::monitor::models::WatchlistRow;
+use crate::views::monitor::models::{format_display_symbol, heatmap_tile_label, WatchlistRow};
 use crate::views::monitor::DailyChangeCacheEntry;
 
 const DAILY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
@@ -414,27 +414,30 @@ const CHINA_ADR_SEEDS: &[PresetSeed] = &[
 ];
 
 const INDICES_SEEDS: &[PresetSeed] = &[
-    seed("SPX", "S&P 500 Index (US)", "indices", 1450.0, 5890.25, Some(75e9), Some(1450.0)),
-    seed("NDX", "Nasdaq 100 Index (US)", "indices", 1350.0, 20650.8, Some(82e9), Some(1350.0)),
-    seed("DJI", "Dow Jones Industrial (US)", "indices", 980.0, 43820.5, Some(35e9), Some(980.0)),
-    seed("SSEC", "Shanghai Composite (China)", "indices", 920.0, 3690.48, Some(58e9), Some(920.0)),
-    seed("N225", "Nikkei 225 (Japan)", "indices", 850.0, 62692.94, Some(42e9), Some(850.0)),
-    seed("HSI", "Hang Seng Index (Hong Kong)", "indices", 760.0, 23093.37, Some(38e9), Some(760.0)),
-    seed("USTEC", "US Tech 100 CFD", "indices", 740.0, 29017.47, Some(52e9), Some(740.0)),
-    seed("US30", "Wall Street 30 CFD", "indices", 720.0, 52296.95, Some(45e9), Some(720.0)),
-    seed("US500", "US 500 CFD", "indices", 680.0, 7640.77, Some(48e9), Some(680.0)),
-    seed("JP225", "Nikkei 225 CFD (Japan)", "indices", 550.0, 62547.45, Some(31e9), Some(550.0)),
-    seed("DE30", "Germany 40 DAX CFD", "indices", 520.0, 25143.75, Some(26e9), Some(520.0)),
-    seed("HK50", "Hong Kong 50 CFD", "indices", 480.0, 23074.0, Some(24e9), Some(480.0)),
-    seed("NIFTY50", "Nifty 50 (India)", "indices", 460.0, 24450.0, Some(28e9), Some(460.0)),
-    seed("FTSE", "FTSE 100 Index (UK)", "indices", 440.0, 8240.5, Some(19e9), Some(440.0)),
-    seed("KOSPI", "KOSPI Composite (Korea)", "indices", 410.0, 2580.4, Some(21e9), Some(410.0)),
-    seed("FCHI", "CAC 40 (France)", "indices", 390.0, 7540.2, Some(17e9), Some(390.0)),
-    seed("UK100", "UK 100 CFD", "indices", 380.0, 10693.1, Some(16e9), Some(380.0)),
-    seed("ASX200", "ASX 200 (Australia)", "indices", 360.0, 8420.0, Some(14e9), Some(360.0)),
-    seed("IHSG", "IHSG Composite (Indonesia)", "indices", 340.0, 7280.5, Some(12e9), Some(340.0)),
-    seed("STI", "Straits Times (Singapore)", "indices", 290.0, 3740.1, Some(9.5e9), Some(290.0)),
-    seed("VIX", "CBOE Volatility Index", "indices", 250.0, 15.4, Some(18e9), Some(250.0)),
+    seed("US500", "S&P 500 Cash Index (US)", "indices", 1350.0, 7330.0, Some(75e9), Some(1350.0)),
+    seed("USTEC", "Nasdaq 100 Cash Index (US)", "indices", 1250.0, 27550.0, Some(82e9), Some(1250.0)),
+    seed("FH_SPX500", "S&P 500 24x5 CFD (US)", "indices", 1100.0, 7300.0, Some(60e9), Some(1100.0)),
+    seed("FH_NAS100", "Nasdaq 100 24x5 CFD (US)", "indices", 1020.0, 27410.0, Some(58e9), Some(1020.0)),
+    seed("US30", "Dow Jones Cash Index (US)", "indices", 950.0, 49960.0, Some(35e9), Some(950.0)),
+    seed("SSEC", "Shanghai Composite (China)", "indices", 900.0, 3610.0, Some(58e9), Some(900.0)),
+    seed("N225", "Nikkei 225 (Japan)", "indices", 850.0, 61060.0, Some(42e9), Some(850.0)),
+    seed("FH_US30", "Wall Street 30 24x5 CFD (US)", "indices", 820.0, 49740.0, Some(40e9), Some(820.0)),
+    seed("FH_HK33", "Hang Seng Index (Hong Kong)", "indices", 760.0, 22700.0, Some(38e9), Some(760.0)),
+    seed("DE30", "Germany 40 DAX", "indices", 640.0, 26585.0, Some(26e9), Some(640.0)),
+    seed("UK100", "FTSE 100 (UK)", "indices", 600.0, 10955.0, Some(22e9), Some(600.0)),
+    seed("FH_JP225", "Nikkei 225 24x5 CFD (Japan)", "indices", 540.0, 60250.0, Some(31e9), Some(540.0)),
+    seed("NIFTY50", "Nifty 50 (India)", "indices", 460.0, 25310.0, Some(28e9), Some(460.0)),
+    seed("FH_UK100", "UK 100 24x5 CFD (UK)", "indices", 440.0, 10950.0, Some(18e9), Some(440.0)),
+    seed("FH_DE30", "Germany 40 24x5 CFD", "indices", 420.0, 26565.0, Some(20e9), Some(420.0)),
+    seed("KOSPI", "KOSPI Composite (Korea)", "indices", 410.0, 5178.0, Some(21e9), Some(410.0)),
+    seed("FCHI", "CAC 40 (France)", "indices", 390.0, 8362.0, Some(17e9), Some(390.0)),
+    seed("ASX200", "ASX 200 (Australia)", "indices", 360.0, 8995.0, Some(14e9), Some(360.0)),
+    seed("IHSG", "IHSG Composite (Indonesia)", "indices", 340.0, 5151.0, Some(12e9), Some(340.0)),
+    seed("IXIC", "Nasdaq Composite (US)", "indices", 320.0, 24730.0, Some(25e9), Some(320.0)),
+    seed("STI", "Straits Times (Singapore)", "indices", 290.0, 4847.0, Some(9.5e9), Some(290.0)),
+    seed("RUT", "Russell 2000 (US)", "indices", 280.0, 2645.0, Some(15e9), Some(280.0)),
+    seed("VIX", "CBOE Volatility Index", "indices", 250.0, 17.85, Some(18e9), Some(250.0)),
+    seed("VXN", "CBOE Nasdaq Volatility", "indices", 210.0, 23.05, Some(10e9), Some(210.0)),
 ];
 
 fn all_preset_seeds() -> impl Iterator<Item = &'static PresetSeed> {
@@ -795,12 +798,17 @@ pub fn build_heatmap_items(
             .or_else(|| row.map(|r| r.name.clone()).filter(|n| !n.is_empty()))
             .unwrap_or_else(|| sym.clone());
 
-        if !q.is_empty()
-            && !sym.contains(&q)
-            && !name.to_ascii_uppercase().contains(&q)
-            && !subsector.to_ascii_uppercase().contains(&q)
-        {
-            continue;
+        if !q.is_empty() {
+            let (disp_base, _) = format_display_symbol(&sym);
+            let compact_label = heatmap_tile_label(&sym, 0.0);
+            if !sym.contains(&q)
+                && !name.to_ascii_uppercase().contains(&q)
+                && !subsector.to_ascii_uppercase().contains(&q)
+                && !disp_base.to_ascii_uppercase().contains(&q)
+                && !compact_label.to_ascii_uppercase().contains(&q)
+            {
+                continue;
+            }
         }
 
         let price = tick
@@ -2064,15 +2072,7 @@ pub fn render_heatmap_view(
         }
 
         let min_dim = tile_rect.width().min(tile_rect.height());
-        let disp_sym = if tile_rect.width() < 56.0 {
-            node.item
-                .symbol
-                .strip_suffix("USDT")
-                .or_else(|| node.item.symbol.strip_suffix("_PERP"))
-                .unwrap_or(&node.item.symbol)
-        } else {
-            node.item.symbol.as_str()
-        };
+        let disp_sym = heatmap_tile_label(&node.item.symbol, tile_rect.width());
         let cx = tile_rect.center().x;
 
         let mut paint_logo = |tp: &egui::Painter, cy: f32, logo_sz: f32, syms: &mut Vec<String>| {
@@ -2126,8 +2126,12 @@ pub fn render_heatmap_view(
 
         if min_dim >= 92.0 {
             let logo_sz = (min_dim * 0.28).floor().clamp(40.0, 62.0);
-            let sym_sz = (min_dim / 8.8).clamp(14.5, 20.0);
-            let pct_sz = (sym_sz * 0.85).clamp(12.5, 16.5);
+            let base_sym_sz = (min_dim / 8.8).clamp(14.5, 20.0);
+            let fit_sz = ((tile_rect.width() - 10.0)
+                / (disp_sym.chars().count().max(1) as f32 * 0.58))
+                .max(9.0);
+            let sym_sz = base_sym_sz.min(fit_sz);
+            let pct_sz = (base_sym_sz * 0.85).clamp(12.5, 16.5);
             let total_h = logo_sz + 8.0 + sym_sz * 1.15 + 4.0 + pct_sz * 1.15;
             let mut cur_y = tile_rect.center().y - total_h * 0.5;
             paint_logo(&tp, cur_y + logo_sz * 0.5, logo_sz, &mut visible_logo_symbols);
@@ -2149,8 +2153,12 @@ pub fn render_heatmap_view(
             );
         } else if min_dim >= 54.0 {
             let logo_sz = (min_dim * 0.34).floor().clamp(22.0, 34.0);
-            let sym_sz = (min_dim / 6.2).clamp(10.5, 13.0);
-            let pct_sz = (sym_sz * 0.88).clamp(9.5, 11.5);
+            let base_sym_sz = (min_dim / 6.2).clamp(10.5, 13.0);
+            let fit_sz = ((tile_rect.width() - 10.0)
+                / (disp_sym.chars().count().max(1) as f32 * 0.58))
+                .max(9.0);
+            let sym_sz = base_sym_sz.min(fit_sz);
+            let pct_sz = (base_sym_sz * 0.88).clamp(9.5, 11.5);
             let total_h = logo_sz + 3.0 + sym_sz * 1.1 + 2.0 + pct_sz * 1.1;
             let mut cur_y = tile_rect.center().y - total_h * 0.5;
             paint_logo(&tp, cur_y + logo_sz * 0.5, logo_sz, &mut visible_logo_symbols);
@@ -2233,8 +2241,17 @@ pub fn render_heatmap_view(
         response.on_hover_ui_at_pointer(|ui| {
             ui.set_max_width(250.0);
             ui.spacing_mut().item_spacing.y = 4.0;
+            let (disp_base, disp_badge) = format_display_symbol(&item.symbol);
+            let header = if !disp_base.eq_ignore_ascii_case(&item.symbol) {
+                match disp_badge {
+                    Some(b) => format!("{disp_base} {b} ({}) · {}", item.symbol, item.name),
+                    None => format!("{disp_base} ({}) · {}", item.symbol, item.name),
+                }
+            } else {
+                format!("{} · {}", item.symbol, item.name)
+            };
             ui.label(
-                RichText::new(format!("{} · {}", item.symbol, item.name))
+                RichText::new(header)
                     .size(12.0)
                     .strong()
                     .color(theme.text()),
@@ -2836,5 +2853,37 @@ mod tests {
         let items = build_heatmap_items(&state, &[], &HashMap::new(), &ticks, &[], "");
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|it| it.change_pct.is_some()));
+    }
+
+    #[test]
+    fn indices_seeds_use_live_canonical_symbols_without_dead_duplicates() {
+        let syms: HashSet<&str> = INDICES_SEEDS.iter().map(|s| s.symbol).collect();
+        for dead in ["SPX", "NDX", "DJI", "HSI", "HK50", "FTSE", "JP225"] {
+            assert!(!syms.contains(dead), "dead duplicate index seed remained: {dead}");
+        }
+        for live in ["US500", "USTEC", "US30", "FH_SPX500", "FH_NAS100", "FH_US30", "FH_HK33"] {
+            assert!(syms.contains(live), "missing canonical index seed: {live}");
+        }
+    }
+
+    #[test]
+    fn heatmap_search_matches_friendly_index_labels_and_legacy_aliases() {
+        for (query, expected) in [
+            ("S&P 500", "US500"),
+            ("SPX", "FH_SPX500"),
+            ("Nasdaq 100", "USTEC"),
+            ("NDX", "FH_NAS100"),
+        ] {
+            let state = HeatmapViewState {
+                search: query.to_string(),
+                ..Default::default()
+            };
+            let items = build_heatmap_items(&state, &[], &HashMap::new(), &HashMap::new(), &[], "");
+            assert!(
+                items.iter().any(|it| it.symbol == expected),
+                "expected query '{query}' to match {expected}, got {:?}",
+                items.iter().map(|i| i.symbol.as_str()).collect::<Vec<_>>()
+            );
+        }
     }
 }

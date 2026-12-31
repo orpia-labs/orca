@@ -339,6 +339,101 @@ pub fn split_symbol_label(symbol: &str) -> (&str, Option<&'static str>) {
     (symbol, None)
 }
 
+/// Maps canonical PIA index tickers to familiar UI labels without altering the underlying symbol.
+pub fn format_display_symbol(symbol: &str) -> (&str, Option<&'static str>) {
+    let trimmed = symbol.trim();
+    if trimmed.eq_ignore_ascii_case("US500") {
+        ("S&P 500", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_SPX500") {
+        ("S&P 500", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("USTEC") {
+        ("Nasdaq 100", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_NAS100") {
+        ("Nasdaq 100", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("US30") {
+        ("Dow 30", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_US30") {
+        ("Dow 30", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("IXIC") {
+        ("Nasdaq", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_HK33") {
+        ("Hang Seng", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("DE30") {
+        ("DAX 40", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_DE30") {
+        ("DAX 40", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("UK100") {
+        ("FTSE 100", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_UK100") {
+        ("FTSE 100", Some("24H"))
+    } else if trimmed.eq_ignore_ascii_case("N225") {
+        ("Nikkei 225", None)
+    } else if trimmed.eq_ignore_ascii_case("FH_JP225") {
+        ("Nikkei 225", Some("24H"))
+    } else {
+        split_symbol_label(symbol)
+    }
+}
+
+/// Returns a responsive, human-readable label for heatmap tiles without altering lookup keys.
+pub fn heatmap_tile_label(symbol: &str, tile_width: f32) -> &str {
+    let trimmed = symbol.trim();
+    if trimmed.eq_ignore_ascii_case("US500") {
+        if tile_width >= 66.0 { "S&P 500" } else { "SPX" }
+    } else if trimmed.eq_ignore_ascii_case("FH_SPX500") {
+        if tile_width >= 96.0 {
+            "S&P 500 24h"
+        } else if tile_width >= 64.0 {
+            "SPX 24h"
+        } else {
+            "SPX"
+        }
+    } else if trimmed.eq_ignore_ascii_case("USTEC") {
+        if tile_width >= 82.0 { "Nasdaq 100" } else { "NDX" }
+    } else if trimmed.eq_ignore_ascii_case("FH_NAS100") {
+        if tile_width >= 108.0 {
+            "Nasdaq 100 24h"
+        } else if tile_width >= 64.0 {
+            "NDX 24h"
+        } else {
+            "NDX"
+        }
+    } else if trimmed.eq_ignore_ascii_case("US30") {
+        if tile_width >= 60.0 { "Dow 30" } else { "DJI" }
+    } else if trimmed.eq_ignore_ascii_case("FH_US30") {
+        if tile_width >= 88.0 {
+            "Dow 30 24h"
+        } else if tile_width >= 60.0 {
+            "DJI 24h"
+        } else {
+            "DJI"
+        }
+    } else if trimmed.eq_ignore_ascii_case("IXIC") {
+        if tile_width >= 64.0 { "Nasdaq" } else { "IXIC" }
+    } else if trimmed.eq_ignore_ascii_case("FH_HK33") {
+        if tile_width >= 76.0 { "Hang Seng" } else { "HSI" }
+    } else if trimmed.eq_ignore_ascii_case("DE30") {
+        if tile_width >= 60.0 { "DAX 40" } else { "DAX" }
+    } else if trimmed.eq_ignore_ascii_case("FH_DE30") {
+        if tile_width >= 68.0 { "DAX 24h" } else { "DAX" }
+    } else if trimmed.eq_ignore_ascii_case("UK100") {
+        if tile_width >= 70.0 { "FTSE 100" } else { "FTSE" }
+    } else if trimmed.eq_ignore_ascii_case("FH_UK100") {
+        if tile_width >= 72.0 { "FTSE 24h" } else { "FTSE" }
+    } else if trimmed.eq_ignore_ascii_case("N225") {
+        if tile_width >= 76.0 { "Nikkei 225" } else { "N225" }
+    } else if trimmed.eq_ignore_ascii_case("FH_JP225") {
+        if tile_width >= 78.0 { "Nikkei 24h" } else { "N225" }
+    } else if tile_width < 56.0 {
+        symbol
+            .strip_suffix("USDT")
+            .or_else(|| symbol.strip_suffix("_PERP"))
+            .unwrap_or(symbol)
+    } else {
+        symbol
+    }
+}
+
 fn priority_rank(symbol: &str) -> usize {
     PRIORITY_SYMBOLS
         .iter()
@@ -2375,5 +2470,28 @@ mod tests {
             decode_social_posts(&err_payload).unwrap_err(),
             "upstream rate limit"
         );
+    }
+
+    #[test]
+    fn format_display_symbol_and_heatmap_tile_label_map_canonical_indices() {
+        assert_eq!(format_display_symbol("US500"), ("S&P 500", None));
+        assert_eq!(format_display_symbol("FH_SPX500"), ("S&P 500", Some("24H")));
+        assert_eq!(format_display_symbol("USTEC"), ("Nasdaq 100", None));
+        assert_eq!(
+            format_display_symbol("FH_NAS100"),
+            ("Nasdaq 100", Some("24H"))
+        );
+        assert_eq!(format_display_symbol("BTCUSDT_PERP"), ("BTCUSDT", Some("PERP")));
+
+        assert_eq!(heatmap_tile_label("US500", 80.0), "S&P 500");
+        assert_eq!(heatmap_tile_label("US500", 50.0), "SPX");
+        assert_eq!(heatmap_tile_label("FH_SPX500", 110.0), "S&P 500 24h");
+        assert_eq!(heatmap_tile_label("FH_SPX500", 72.0), "SPX 24h");
+        assert_eq!(heatmap_tile_label("FH_SPX500", 48.0), "SPX");
+        assert_eq!(heatmap_tile_label("USTEC", 90.0), "Nasdaq 100");
+        assert_eq!(heatmap_tile_label("USTEC", 60.0), "NDX");
+        assert_eq!(heatmap_tile_label("FH_NAS100", 120.0), "Nasdaq 100 24h");
+        assert_eq!(heatmap_tile_label("FH_NAS100", 80.0), "NDX 24h");
+        assert_eq!(heatmap_tile_label("FH_NAS100", 50.0), "NDX");
     }
 }

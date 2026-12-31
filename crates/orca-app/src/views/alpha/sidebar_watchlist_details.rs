@@ -15,7 +15,9 @@ use crate::theme::OrcaTheme;
 use crate::views::alpha::sidebar_watchlist::SidebarWatchlistAction;
 use crate::views::inspector::infer_instrument_facts;
 use crate::views::monitor::logos::{fallback_logo_badge, symbol_logo_uri};
-use crate::views::monitor::models::{split_symbol_label, NewsWireItem, WatchlistRow};
+use crate::views::monitor::models::{
+    format_display_symbol, split_symbol_label, NewsWireItem, WatchlistRow,
+};
 use crate::views::monitor::DailyChangeCacheEntry;
 
 pub struct WatchlistDetailsContext<'a> {
@@ -1174,7 +1176,7 @@ pub fn render_selected_symbol_details(
     let sym_key = row.symbol.trim().to_ascii_uppercase();
     let baseline_close = ctx.daily_cache.get(&sym_key).and_then(|e| e.baseline_close);
     let abs_chg = compute_abs_change(last_price, pct, baseline_close);
-    let (base, _) = split_symbol_label(&row.symbol);
+    let (base, _) = format_display_symbol(&row.symbol);
     let quote_unit = infer_quote_unit(&row.symbol);
 
     // 1. Sticky Symbol Header (outside ScrollArea)

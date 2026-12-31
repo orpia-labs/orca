@@ -14,7 +14,7 @@ use crate::views::alpha::sidebar_watchlist_details::{
     compute_abs_change, format_abs_change, render_selected_symbol_details, WatchlistDetailsContext,
 };
 use crate::views::monitor::logos::{fallback_logo_badge, symbol_logo_uri};
-use crate::views::monitor::models::{split_symbol_label, NewsWireItem, WatchlistRow};
+use crate::views::monitor::models::{format_display_symbol, NewsWireItem, WatchlistRow};
 use crate::views::watchlist_groups::{WatchlistGroupsState, GROUP_ALL_ID, GROUP_FAVORITES_ID};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -748,7 +748,7 @@ pub fn render_alpha_watchlist_sidebar(
                                 .get(&sym_key)
                                 .and_then(|e| e.baseline_close);
                             let abs_chg = compute_abs_change(last_price, pct, baseline);
-                            let (base, _) = split_symbol_label(&row.symbol);
+                            let (base, _) = format_display_symbol(&row.symbol);
 
                             let row_h = 32.0_f32;
                             let (row_rect, row_resp) =

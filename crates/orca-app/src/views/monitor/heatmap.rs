@@ -188,18 +188,20 @@ fn preset_dataset(universe: HeatmapUniverse) -> Vec<HeatmapItem> {
             preset_item("COPPER", "High Grade Copper", "metals", 75.0, 0.62, 4.18, None),
         ],
         HeatmapUniverse::Indices => vec![
-            preset_item("SPX", "S&P 500 Index", "indices", 1450.0, 0.72, 5890.25, Some(1450.0)),
-            preset_item("NDX", "Nasdaq 100", "indices", 1350.0, 1.12, 20650.8, Some(1350.0)),
-            preset_item("DJI", "Dow Jones 30", "indices", 980.0, 0.45, 43820.5, Some(980.0)),
-            preset_item("SSEC", "Shanghai Comp", "indices", 920.0, 1.42, 3690.48, Some(920.0)),
-            preset_item("N225", "Nikkei 225", "indices", 850.0, 0.95, 62692.9, Some(850.0)),
-            preset_item("HSI", "Hang Seng", "indices", 760.0, 2.15, 23093.4, Some(760.0)),
-            preset_item("FH_NAS100", "US Tech 100", "indices", 740.0, 1.15, 20650.0, Some(740.0)),
-            preset_item("DE30", "DAX 40", "indices", 520.0, 0.35, 25143.7, Some(520.0)),
-            preset_item("FTSE", "FTSE 100", "indices", 440.0, -0.15, 8240.5, Some(440.0)),
-            preset_item("KOSPI", "KOSPI Composite", "indices", 410.0, 0.65, 2580.4, Some(410.0)),
-            preset_item("IHSG", "IHSG IDX", "indices", 340.0, -0.42, 7280.5, Some(340.0)),
-            preset_item("VIX", "CBOE VIX", "indices", 250.0, -3.20, 15.4, Some(250.0)),
+            preset_item("US500", "S&P 500 Cash Index", "indices", 1350.0, 0.72, 7330.0, Some(1350.0)),
+            preset_item("USTEC", "Nasdaq 100 Cash Index", "indices", 1250.0, 1.12, 27550.0, Some(1250.0)),
+            preset_item("FH_SPX500", "S&P 500 24x5 CFD", "indices", 1100.0, 0.65, 7300.0, Some(1100.0)),
+            preset_item("FH_NAS100", "Nasdaq 100 24x5 CFD", "indices", 1020.0, 1.15, 27410.0, Some(1020.0)),
+            preset_item("US30", "Dow Jones Cash Index", "indices", 950.0, 0.45, 49960.0, Some(950.0)),
+            preset_item("FH_US30", "Wall Street 30 24x5 CFD", "indices", 820.0, 0.38, 49740.0, Some(820.0)),
+            preset_item("SSEC", "Shanghai Comp", "indices", 900.0, 1.42, 3610.0, Some(900.0)),
+            preset_item("N225", "Nikkei 225", "indices", 850.0, 0.95, 61060.0, Some(850.0)),
+            preset_item("FH_HK33", "Hang Seng Index", "indices", 760.0, 2.15, 22700.0, Some(760.0)),
+            preset_item("DE30", "DAX 40", "indices", 640.0, 0.35, 26585.0, Some(640.0)),
+            preset_item("UK100", "FTSE 100", "indices", 600.0, -0.15, 10955.0, Some(600.0)),
+            preset_item("KOSPI", "KOSPI Composite", "indices", 410.0, 0.65, 5178.0, Some(410.0)),
+            preset_item("IHSG", "IHSG IDX", "indices", 340.0, -0.42, 5151.0, Some(340.0)),
+            preset_item("VIX", "CBOE VIX", "indices", 250.0, -3.20, 17.85, Some(250.0)),
         ],
         HeatmapUniverse::Idx => vec![
             preset_item("BBCA", "Bank Central Asia", "stocks_idx", 1250.0, -2.33, 9800.0, Some(1250.0)),
@@ -655,7 +657,7 @@ pub fn render_market_map_panel(
                 );
 
                 let min_dim = tile_rect.width().min(tile_rect.height());
-                let (sym_sz, pct_sz) = if min_dim >= 85.0 {
+                let (sym_sz, pct_sz): (f32, f32) = if min_dim >= 85.0 {
                     (12.0, 10.0)
                 } else if min_dim >= 55.0 {
                     (10.5, 9.0)
@@ -665,14 +667,11 @@ pub fn render_market_map_panel(
                     (8.0, 7.5)
                 };
 
-                let disp_sym = if tile_rect.width() < 56.0 {
-                    node.item
-                        .symbol
-                        .strip_suffix("USDT")
-                        .unwrap_or(&node.item.symbol)
-                } else {
-                    node.item.symbol.as_str()
-                };
+                let disp_sym = super::models::heatmap_tile_label(&node.item.symbol, tile_rect.width());
+                let fit_sz = ((tile_rect.width() - 10.0)
+                    / (disp_sym.chars().count().max(1) as f32 * 0.58))
+                    .max(7.5);
+                let sym_sz = sym_sz.min(fit_sz);
 
                 let show_logo = min_dim >= 44.0 && tile_rect.height() >= 48.0;
                 let logo_size = (min_dim * 0.22).floor().clamp(14.0, 22.0);
