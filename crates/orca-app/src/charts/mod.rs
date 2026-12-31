@@ -98,13 +98,155 @@ impl Default for ChartViewLayout {
     }
 }
 
+/// Resolves a canonical or aliased drawing tool name onto `egui_charts::config::DrawingToolType`.
+pub fn resolve_drawing_tool(raw: &str) -> Option<DrawingToolType> {
+    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    let tool = match key.as_str() {
+        "horizontal_line" | "horizontalline" | "hline" => DrawingToolType::HorizontalLine,
+        "horizontal_ray" | "horizontalray" | "hray" => DrawingToolType::HorizontalRay,
+        "vertical_line" | "verticalline" | "vline" => DrawingToolType::VerticalLine,
+        "cross_line" | "crossline" => DrawingToolType::CrossLine,
+        "trend_line" | "trendline" | "trend" => DrawingToolType::TrendLine,
+        "ray" => DrawingToolType::Ray,
+        "info_line" | "infoline" | "info" => DrawingToolType::InfoLine,
+        "extended_line" | "extendedline" | "extended" => DrawingToolType::ExtendedLine,
+        "trend_angle" | "trendangle" | "angle" => DrawingToolType::TrendAngle,
+        "parallel_channel" | "parallelchannel" | "channel" => DrawingToolType::ParallelChannel,
+        "regression_trend" | "regressiontrend" | "regression" | "linear_regression" => {
+            DrawingToolType::RegressionTrend
+        }
+        "flat_top_bottom" | "flattopbottom" | "flat_channel" => DrawingToolType::FlatTopBottom,
+        "disjoint_channel" | "disjointchannel" => DrawingToolType::DisjointChannel,
+        "pitchfork" | "andrews_pitchfork" | "andrews" => DrawingToolType::Pitchfork,
+        "schiff_pitchfork" | "schiffpitchfork" | "schiff" => DrawingToolType::SchiffPitchfork,
+        "modified_schiff_pitchfork" | "modifiedschiffpitchfork" | "modified_schiff" => {
+            DrawingToolType::ModifiedSchiffPitchfork
+        }
+        "inside_pitchfork" | "insidepitchfork" => DrawingToolType::InsidePitchfork,
+        "fibonacci_retracement" | "fibonacciretracement" | "fib_retracement" | "fib" => {
+            DrawingToolType::FibonacciRetracement
+        }
+        "fibonacci_extension" | "fibonacciextension" | "fib_extension" | "fib_ext" => {
+            DrawingToolType::FibonacciExtension
+        }
+        "fibonacci_channel" | "fibonaccichannel" | "fib_channel" => {
+            DrawingToolType::FibonacciChannel
+        }
+        "fibonacci_time_zones" | "fibonaccitimezones" | "fib_time_zones" => {
+            DrawingToolType::FibonacciTimeZones
+        }
+        "fibonacci_speed_fan" | "fibonaccispeedfan" | "fib_speed_fan" | "speed_fan" => {
+            DrawingToolType::FibonacciSpeedFan
+        }
+        "trend_based_fib_time" | "trendbasedfibtime" | "fib_trend_time" => {
+            DrawingToolType::TrendBasedFibTime
+        }
+        "fibonacci_circles" | "fibonaccicircles" | "fib_circles" => {
+            DrawingToolType::FibonacciCircles
+        }
+        "fibonacci_spiral" | "fibonaccispiral" | "fib_spiral" | "spiral" => {
+            DrawingToolType::FibonacciSpiral
+        }
+        "fibonacci_speed_resistance_arcs"
+        | "fibonaccispeedresistancearcs"
+        | "fib_arcs"
+        | "arcs" => DrawingToolType::FibonacciSpeedResistanceArcs,
+        "fibonacci_wedge" | "fibonacciwedge" | "fib_wedge" => DrawingToolType::FibonacciWedge,
+        "pitchfan" | "pitch_fan" => DrawingToolType::Pitchfan,
+        "gann_box" | "gannbox" => DrawingToolType::GannBox,
+        "gann_square" | "gannsquare" => DrawingToolType::GannSquare,
+        "gann_fixed" | "gannfixed" => DrawingToolType::GannFixed,
+        "gann_fan" | "gannfan" | "gann" => DrawingToolType::GannFan,
+        "xabcd_pattern" | "xabcdpattern" | "xabcd" => DrawingToolType::XABCDPattern,
+        "cypher_pattern" | "cypherpattern" | "cypher" => DrawingToolType::CypherPattern,
+        "head_and_shoulders" | "headandshoulders" | "h&s" => DrawingToolType::HeadAndShoulders,
+        "abcd_pattern" | "abcdpattern" | "abcd" => DrawingToolType::ABCDPattern,
+        "triangle_pattern" | "trianglepattern" => DrawingToolType::TrianglePattern,
+        "three_drives_pattern" | "threedrivespattern" | "three_drives" => {
+            DrawingToolType::ThreeDrivesPattern
+        }
+        "elliott_impulse" | "elliottimpulse" | "impulse_wave" => DrawingToolType::ElliottImpulse,
+        "elliott_correction" | "elliottcorrection" | "abc" => DrawingToolType::ElliottCorrection,
+        "elliott_triangle" | "elliotttriangle" => DrawingToolType::ElliottTriangle,
+        "elliott_double_combo" | "elliottdoublecombo" | "wxy" => {
+            DrawingToolType::ElliottDoubleCombo
+        }
+        "elliott_triple_combo" | "elliotttriplecombo" | "wxyxz" => {
+            DrawingToolType::ElliottTripleCombo
+        }
+        "cyclic_lines" | "cycliclines" | "cyclic" => DrawingToolType::CyclicLines,
+        "time_cycles" | "timecycles" => DrawingToolType::TimeCycles,
+        "sine_line" | "sineline" | "sine" => DrawingToolType::SineLine,
+        "long_pos" | "longpos" | "long_position" | "longposition" | "long" => {
+            DrawingToolType::LongPos
+        }
+        "short_pos" | "shortpos" | "short_position" | "shortposition" | "short" => {
+            DrawingToolType::ShortPos
+        }
+        "forecast" | "prediction" => DrawingToolType::Forecast,
+        "bars_pattern" | "barspattern" => DrawingToolType::BarsPattern,
+        "ghost_feed" | "ghostfeed" => DrawingToolType::GhostFeed,
+        "projection_tool" | "projectiontool" | "projection" => DrawingToolType::ProjectionTool,
+        "anchored_vwap" | "anchoredvwap" | "avwap" => DrawingToolType::AnchoredVWAP,
+        "fixed_range_volume_profile" | "fixedrangevolumeprofile" | "fixed_range_vp" => {
+            DrawingToolType::FixedRangeVolumeProfile
+        }
+        "anchored_volume_profile" | "anchoredvolumeprofile" | "anchored_vp" => {
+            DrawingToolType::AnchoredVolumeProfile
+        }
+        "measure" | "ruler" => DrawingToolType::Measure,
+        "price_range" | "pricerange" => DrawingToolType::PriceRange,
+        "date_range" | "daterange" | "time_range" => DrawingToolType::DateRange,
+        "date_and_price_range" | "dateandpricerange" => DrawingToolType::DateAndPriceRange,
+        "brush" | "freehand" | "paintbrush" => DrawingToolType::Brush,
+        "highlighter" | "highlight" => DrawingToolType::Highlighter,
+        "arrow_marker" | "arrowmarker" => DrawingToolType::ArrowMarker,
+        "arrow" => DrawingToolType::Arrow,
+        "arrow_mark_up" | "arrowmarkup" | "arrow_up" => DrawingToolType::ArrowMarkUp,
+        "arrow_mark_down" | "arrowmarkdown" | "arrow_down" => DrawingToolType::ArrowMarkDown,
+        "arrow_mark_left" | "arrowmarkleft" | "arrow_left" => DrawingToolType::ArrowMarkLeft,
+        "arrow_mark_right" | "arrowmarkright" | "arrow_right" => DrawingToolType::ArrowMarkRight,
+        "rect" | "rectangle" | "zone" => DrawingToolType::Rect,
+        "rotated_rect" | "rotatedrect" => DrawingToolType::RotatedRect,
+        "path" | "multipath" => DrawingToolType::Path,
+        "circle" => DrawingToolType::Circle,
+        "ellipse" | "oval" => DrawingToolType::Ellipse,
+        "polyline" | "poly_line" | "multiline" => DrawingToolType::Polyline,
+        "triangle" => DrawingToolType::Triangle,
+        "arc" => DrawingToolType::Arc,
+        "sector" => DrawingToolType::Sector,
+        "curve" | "bezier_quadro" => DrawingToolType::Curve,
+        "double_curve" | "doublecurve" | "bezier_cubic" => DrawingToolType::DoubleCurve,
+        "text_label" | "textlabel" | "text" | "label" => DrawingToolType::TextLabel,
+        "anchored_text" | "anchoredtext" => DrawingToolType::AnchoredText,
+        "note" | "text_note" | "textnote" => DrawingToolType::Note,
+        "price_note" | "pricenote" => DrawingToolType::PriceNote,
+        "anchored_note" | "anchorednote" | "pin" => DrawingToolType::AnchoredNote,
+        "table" => DrawingToolType::Table,
+        "callout" => DrawingToolType::Callout,
+        "comment" => DrawingToolType::Comment,
+        "price_label" | "pricelabel" => DrawingToolType::PriceLabel,
+        "signpost" => DrawingToolType::Signpost,
+        "flag_note" | "flagnote" | "flag" | "flagmark" => DrawingToolType::FlagNote,
+        "font_icon" | "fonticon" | "icon" | "emoji" => DrawingToolType::FontIcon,
+        "sticker" => DrawingToolType::Sticker,
+        _ => return None,
+    };
+    Some(tool)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DrawingStyleSpec {
     pub color: Option<[u8; 4]>,
     pub fill_color: Option<[u8; 4]>,
+    pub text_color: Option<[u8; 4]>,
     pub line_style: Option<LineStyle>,
     pub stroke_width: Option<f32>,
     pub font_size: Option<f32>,
+    pub extend_left: Option<bool>,
+    pub extend_right: Option<bool>,
+    pub background: Option<bool>,
+    pub border: Option<bool>,
     pub closed: Option<bool>,
     pub label: Option<String>,
     pub text: Option<String>,
@@ -1488,6 +1630,7 @@ impl OrcaChartPanel {
                 label,
                 text,
                 group,
+                ..Default::default()
             },
         )
     }
@@ -1505,14 +1648,29 @@ impl OrcaChartPanel {
         if let Some(fc) = style.fill_color {
             drawing.fill_color = Some(fc);
         }
+        if let Some(tc) = style.text_color {
+            drawing.text_color = Some(tc);
+        }
         if let Some(ls) = style.line_style {
             drawing.line_style = ls;
         }
         if let Some(sw) = style.stroke_width {
-            drawing.stroke_width = sw;
+            drawing.stroke_width = sw.clamp(0.5, 100.0);
         }
         if let Some(fs) = style.font_size {
-            drawing.font_size = fs;
+            drawing.font_size = fs.clamp(8.0, 128.0);
+        }
+        if let Some(el) = style.extend_left {
+            drawing.extend_left = el;
+        }
+        if let Some(er) = style.extend_right {
+            drawing.extend_right = er;
+        }
+        if let Some(bg) = style.background {
+            drawing.background = bg;
+        }
+        if let Some(bd) = style.border {
+            drawing.border = bd;
         }
         if let Some(closed) = style.closed {
             drawing.closed = closed;
@@ -1566,14 +1724,12 @@ impl OrcaChartPanel {
         lines: &[orca_core::piascript::ChartLine],
         boxes: &[orca_core::piascript::ChartBox],
         labels: &[orca_core::piascript::ChartLabel],
+        drawings: &[orca_core::piascript::ChartDrawing],
     ) -> usize {
         use orca_core::piascript::{
             ExtendMode as PiaExtend, LabelSize as PiaLabelSize, LineStyle as PiaLineStyle,
         };
-        let to_rgba = |raw: &str| -> [u8; 4] {
-            let c = piavm_egui_charts::parse_color(raw);
-            [c.r(), c.g(), c.b(), c.a()]
-        };
+        let to_rgba = |raw: &str| -> [u8; 4] { piavm_egui_charts::parse_rgba_unmultiplied(raw) };
         let to_line_style = |style: PiaLineStyle| match style {
             PiaLineStyle::Solid => LineStyle::Solid,
             PiaLineStyle::Dashed => LineStyle::Dashed,
@@ -1596,10 +1752,10 @@ impl OrcaChartPanel {
             {
                 continue;
             }
-            let tool = if matches!(line.extend, PiaExtend::Right | PiaExtend::Both) {
-                DrawingToolType::Ray
-            } else {
-                DrawingToolType::TrendLine
+            let tool = match line.extend {
+                PiaExtend::Both => DrawingToolType::ExtendedLine,
+                PiaExtend::Right => DrawingToolType::Ray,
+                PiaExtend::Left | PiaExtend::None => DrawingToolType::TrendLine,
             };
             let pts = [
                 (piavm_egui_charts::timestamp_to_utc(line.x1_time), line.y1),
@@ -1608,7 +1764,9 @@ impl OrcaChartPanel {
             let style = DrawingStyleSpec {
                 color: Some(to_rgba(&line.color)),
                 line_style: Some(to_line_style(line.style)),
-                stroke_width: Some(line.width.max(0.5)),
+                stroke_width: Some(line.width.clamp(0.5, 100.0)),
+                extend_left: Some(matches!(line.extend, PiaExtend::Left | PiaExtend::Both)),
+                extend_right: Some(matches!(line.extend, PiaExtend::Right | PiaExtend::Both)),
                 group: Some(PIAVM_DRAWING_GROUP.to_string()),
                 ..Default::default()
             };
@@ -1625,15 +1783,28 @@ impl OrcaChartPanel {
             {
                 continue;
             }
+            let has_border = bx.border_color.is_some() && bx.border_width > 0.0;
             let pts = [
                 (piavm_egui_charts::timestamp_to_utc(bx.left_time), bx.top),
                 (piavm_egui_charts::timestamp_to_utc(bx.right_time), bx.bottom),
             ];
             let style = DrawingStyleSpec {
-                color: Some(bx.border_color.as_deref().map_or([0, 0, 0, 0], to_rgba)),
+                color: Some(if has_border {
+                    bx.border_color.as_deref().map_or([0, 0, 0, 0], to_rgba)
+                } else {
+                    [0, 0, 0, 0]
+                }),
                 fill_color: bx.bg_color.as_deref().map(to_rgba),
+                text_color: bx.text_color.as_deref().map(to_rgba),
                 line_style: Some(to_line_style(bx.border_style)),
-                stroke_width: Some(bx.border_width.max(0.0)),
+                // egui-charts validation rejects stroke_width <= 0 even on transparent borders.
+                stroke_width: Some(if has_border {
+                    bx.border_width.clamp(0.5, 100.0)
+                } else {
+                    1.0
+                }),
+                extend_left: Some(matches!(bx.extend, PiaExtend::Left | PiaExtend::Both)),
+                extend_right: Some(matches!(bx.extend, PiaExtend::Right | PiaExtend::Both)),
                 text: bx.text.clone().filter(|t| !t.trim().is_empty()),
                 group: Some(PIAVM_DRAWING_GROUP.to_string()),
                 ..Default::default()
@@ -1650,9 +1821,14 @@ impl OrcaChartPanel {
             if !lbl.price.is_finite() || lbl.time <= 0 || lbl.text.trim().is_empty() {
                 continue;
             }
+            let tc = to_rgba(&lbl.text_color);
             let pts = [(piavm_egui_charts::timestamp_to_utc(lbl.time), lbl.price)];
             let style = DrawingStyleSpec {
-                color: Some(to_rgba(&lbl.text_color)),
+                color: Some(tc),
+                text_color: Some(tc),
+                fill_color: lbl.color.as_deref().map(to_rgba),
+                background: Some(lbl.color.is_some()),
+                border: Some(false),
                 font_size: Some(to_font_size(lbl.size)),
                 label: Some(lbl.text.clone()),
                 text: Some(lbl.text.clone()),
@@ -1663,6 +1839,53 @@ impl OrcaChartPanel {
                 .create_drawing_with_style(DrawingToolType::TextLabel, &pts, style)
                 .is_ok()
             {
+                created += 1;
+            }
+        }
+
+        for dr in drawings {
+            let Some(tool) = resolve_drawing_tool(&dr.tool) else {
+                continue;
+            };
+            let pts: Vec<_> = dr
+                .points
+                .iter()
+                .filter(|p| p.time > 0 && p.price.is_finite())
+                .map(|p| (piavm_egui_charts::timestamp_to_utc(p.time), p.price))
+                .collect();
+            if pts.is_empty() {
+                continue;
+            }
+            let borderless = dr.stroke_width == Some(0.0);
+            let color = if borderless {
+                Some([0, 0, 0, 0])
+            } else {
+                dr.color.as_deref().map(to_rgba)
+            };
+            let stroke_width = if borderless {
+                Some(1.0)
+            } else {
+                dr.stroke_width.map(|w| w.clamp(0.5, 100.0))
+            };
+            let style = DrawingStyleSpec {
+                color,
+                fill_color: dr.fill_color.as_deref().map(to_rgba),
+                text_color: dr.text_color.as_deref().map(to_rgba),
+                line_style: Some(to_line_style(dr.line_style)),
+                stroke_width,
+                font_size: dr.font_size.map(|fs| fs.clamp(8.0, 128.0)),
+                extend_left: (dr.extend != PiaExtend::None)
+                    .then_some(matches!(dr.extend, PiaExtend::Left | PiaExtend::Both)),
+                extend_right: (dr.extend != PiaExtend::None)
+                    .then_some(matches!(dr.extend, PiaExtend::Right | PiaExtend::Both)),
+                background: dr.background,
+                border: dr.border,
+                closed: dr.closed,
+                label: dr.label.clone().filter(|s| !s.trim().is_empty()),
+                text: dr.text.clone().filter(|s| !s.trim().is_empty()),
+                group: Some(PIAVM_DRAWING_GROUP.to_string()),
+            };
+            if self.create_drawing_with_style(tool, &pts, style).is_ok() {
                 created += 1;
             }
         }

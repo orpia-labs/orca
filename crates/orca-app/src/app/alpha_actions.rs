@@ -228,8 +228,12 @@ impl OrcaApp {
                 let study = pia_result_to_study(&result, &times, self.theme.accent());
                 self.alpha_script_series = vec![self.chart_panel.add_study(Box::new(study))];
             }
-            self.chart_panel
-                .apply_piavm_drawings(&result.lines, &result.boxes, &result.labels);
+            self.chart_panel.apply_piavm_drawings(
+                &result.lines,
+                &result.boxes,
+                &result.labels,
+                &result.drawings,
+            );
             self.chart_panel
                 .set_markers(pia_signals_to_markers(&result.signals, &self.theme));
         }

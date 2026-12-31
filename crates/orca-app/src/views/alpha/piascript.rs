@@ -14,6 +14,169 @@ pub const PRESET_EMA_PIA: &str = "# Native PiaScript EMA Crossover Strategy\nfas
 
 pub const PRESET_RSI_PINE: &str = "//@version=5\nstrategy(\"RSI Mean Reversion\", overlay=false)\n\nlen = input.int(7, \"RSI Length\")\noversold = input.float(35.0, \"Oversold\")\noverbought = input.float(65.0, \"Overbought\")\n\nr = ta.rsi(close, len)\nplot(r, title=\"RSI\", color=color.blue)\nhline(oversold, title=\"Oversold\", color=color.green)\nhline(overbought, title=\"Overbought\", color=color.red)\n\nif ta.crossover(r, oversold)\n    strategy.entry(\"Long\", strategy.long, qty=2)\n    strategy.exit(\"Bracket\", \"Long\", stop=close - 5.0, limit=close + 10.0)\n\nif ta.crossunder(r, overbought)\n    strategy.close(\"Long\")\n";
 
+pub const PRESET_SMC_ORCA: &str = r##"# ORCA Native Smart Money Concepts Suite (clean-room, PiaVM v0.5.0)
+swing_len = 8
+int_len = 3
+
+var swing_hi = na
+var swing_hi_t = na
+var swing_hi_done = false
+var swing_lo = na
+var swing_lo_t = na
+var swing_lo_done = false
+var swing_bias = 0
+
+var int_hi = na
+var int_hi_t = na
+var int_hi_done = false
+var int_lo = na
+var int_lo_t = na
+var int_lo_done = false
+
+var range_hi = high
+var range_hi_t = time
+var range_lo = low
+var range_lo_t = time
+var range_start_t = time
+
+var bull_ob_zone = na
+var bull_ob_low = na
+var bear_ob_zone = na
+var bear_ob_high = na
+
+var bull_fvg_zone = na
+var bull_fvg_low = na
+var bear_fvg_zone = na
+var bear_fvg_high = na
+
+var anchor_t = time
+var anchor_p = close
+
+if high >= range_hi:
+    range_hi := high
+    range_hi_t := time
+if low <= range_lo:
+    range_lo := low
+    range_lo_t := time
+
+# Swing pivots & BOS / CHoCH + Order Blocks
+if bar_index >= swing_len * 2:
+    sh_win = ta.highest(high, swing_len)
+    sl_win = ta.lowest(low, swing_len)
+    if high[swing_len] >= sh_win:
+        swing_hi := high[swing_len]
+        swing_hi_t := time[swing_len]
+        swing_hi_done := false
+    if low[swing_len] <= sl_win:
+        swing_lo := low[swing_len]
+        swing_lo_t := time[swing_len]
+        swing_lo_done := false
+
+    if swing_hi > 0 and not swing_hi_done and close > swing_hi:
+        tag = swing_bias == -1 ? "CHoCH" : "BOS"
+        swing_hi_done := true
+        swing_bias := 1
+        draw.line(pt(swing_hi_t, swing_hi), pt(time, swing_hi), color=color.green, width=1.4)
+        draw.label(pt(time, swing_hi), tag, color=color.green, text_color=color.green, background=false, border=false, size=size.tiny)
+        if bull_ob_zone != na:
+            bull_ob_zone.delete()
+        ob_top = math.max(open[1], close[1])
+        ob_bot = low[1]
+        bull_ob_zone := draw.zone(pt(time[1], ob_top), pt(time, ob_bot), fill=color.new("#3179f5", 76), color=color.new("#3179f5", 45), extend=extend.right, text="Bull OB", text_color=color.white)
+        bull_ob_low := ob_bot
+        anchor_t := swing_lo_t > 0 ? swing_lo_t : time[1]
+        anchor_p := swing_lo > 0 ? swing_lo : low[1]
+
+    if swing_lo > 0 and not swing_lo_done and close < swing_lo:
+        tag = swing_bias == 1 ? "CHoCH" : "BOS"
+        swing_lo_done := true
+        swing_bias := -1
+        draw.line(pt(swing_lo_t, swing_lo), pt(time, swing_lo), color=color.red, width=1.4)
+        draw.label(pt(time, swing_lo), tag, color=color.red, text_color=color.red, background=false, border=false, size=size.tiny)
+        if bear_ob_zone != na:
+            bear_ob_zone.delete()
+        ob_top = high[1]
+        ob_bot = math.min(open[1], close[1])
+        bear_ob_zone := draw.zone(pt(time[1], ob_top), pt(time, ob_bot), fill=color.new("#f77c80", 76), color=color.new("#f23645", 45), extend=extend.right, text="Bear OB", text_color=color.white)
+        bear_ob_high := ob_top
+        anchor_t := swing_hi_t > 0 ? swing_hi_t : time[1]
+        anchor_p := swing_hi > 0 ? swing_hi : high[1]
+
+# Internal structure breaks
+if bar_index >= int_len * 2:
+    ih_win = ta.highest(high, int_len)
+    il_win = ta.lowest(low, int_len)
+    if high[int_len] >= ih_win:
+        int_hi := high[int_len]
+        int_hi_t := time[int_len]
+        int_hi_done := false
+    if low[int_len] <= il_win:
+        int_lo := low[int_len]
+        int_lo_t := time[int_len]
+        int_lo_done := false
+    if int_hi > 0 and not int_hi_done and close > int_hi:
+        int_hi_done := true
+        draw.line(pt(int_hi_t, int_hi), pt(time, int_hi), color=color.green, style=line.style_dashed, width=1.0)
+    if int_lo > 0 and not int_lo_done and close < int_lo:
+        int_lo_done := true
+        draw.line(pt(int_lo_t, int_lo), pt(time, int_lo), color=color.red, style=line.style_dashed, width=1.0)
+
+# Order Block mitigation
+if bull_ob_zone != na and low < bull_ob_low:
+    bull_ob_zone.delete()
+    bull_ob_zone := na
+if bear_ob_zone != na and high > bear_ob_high:
+    bear_ob_zone.delete()
+    bear_ob_zone := na
+
+# Fair Value Gaps (3-candle imbalance with auto-mitigation)
+if bar_index >= 3:
+    if low > high[2] and close[1] > high[2]:
+        if bull_fvg_zone != na:
+            bull_fvg_zone.delete()
+        bull_fvg_zone := draw.zone(pt(time[1], low), pt(time, high[2]), fill=color.new("#00ff68", 74), color=color.new("#00ff68", 55), text="Bull FVG", text_color=color.white)
+        bull_fvg_low := high[2]
+    if high < low[2] and close[1] < low[2]:
+        if bear_fvg_zone != na:
+            bear_fvg_zone.delete()
+        bear_fvg_zone := draw.zone(pt(time[1], low[2]), pt(time, high), fill=color.new("#ff385c", 74), color=color.new("#ff385c", 55), text="Bear FVG", text_color=color.white)
+        bear_fvg_high := low[2]
+
+if bull_fvg_zone != na and low < bull_fvg_low:
+    bull_fvg_zone.delete()
+    bull_fvg_zone := na
+if bear_fvg_zone != na and high > bear_fvg_high:
+    bear_fvg_zone.delete()
+    bear_fvg_zone := na
+
+# Final-bar overlays using native ORCA drawing tools
+if barstate.islast and range_hi > range_lo:
+    eq = (range_hi + range_lo) * 0.5
+    prem_bot = 0.90 * range_hi + 0.10 * range_lo
+    disc_top = 0.90 * range_lo + 0.10 * range_hi
+    eq_pad = (range_hi - range_lo) * 0.025
+
+    # Premium / Equilibrium / Discount zones
+    draw.zone(pt(range_start_t, range_hi), pt(time, prem_bot), fill=color.new("#f23645", 82), text="Premium", text_color=color.red)
+    draw.zone(pt(range_start_t, eq + eq_pad), pt(time, eq - eq_pad), fill=color.new("#878b94", 82), text="Equilibrium", text_color=color.gray)
+    draw.zone(pt(range_start_t, disc_top), pt(time, range_lo), fill=color.new("#089981", 82), text="Discount", text_color=color.green)
+
+    # Strong / Weak High & Low horizontal rays + price labels
+    draw.hray(pt(range_hi_t, range_hi), color=color.red, width=1.4)
+    draw.price_label(pt(time, range_hi), color=color.red)
+    draw.hray(pt(range_lo_t, range_lo), color=color.green, width=1.4)
+    draw.price_label(pt(time, range_lo), color=color.green)
+
+    # Auto Swing Fibonacci Retracement & Anchored VWAP
+    draw.fib(pt(range_lo_t, range_lo), pt(range_hi_t, range_hi), color=color.blue)
+    if anchor_t > 0 and anchor_p > 0:
+        draw.avwap(pt(anchor_t, anchor_p), color=color.orange)
+
+    # Live SMC status table
+    bias_txt = swing_bias == 1 ? "Bullish" : (swing_bias == -1 ? "Bearish" : "Neutral")
+    draw.table(pt(time, range_hi), "SMC Suite\tValue\nBias\t" + bias_txt + "\nEq\t" + str.tostring(math.round(eq * 100) / 100), text_color=color.white)
+"##;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PiaScriptPanelAction {
     Run {
@@ -499,6 +662,22 @@ pub fn render_piascript_panel(
                     state.language = PiaScriptLanguage::Pine;
                     state.script = PRESET_RSI_PINE.to_string();
                 }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("SMC Suite")
+                                .size(9.5)
+                                .monospace()
+                                .color(theme.text_2()),
+                        )
+                        .fill(theme.bar_2())
+                        .corner_radius(CornerRadius::same(4)),
+                    )
+                    .clicked()
+                {
+                    state.language = PiaScriptLanguage::Pia;
+                    state.script = PRESET_SMC_ORCA.to_string();
+                }
             });
 
             ui.add_space(4.0);
@@ -578,7 +757,7 @@ pub fn render_piascript_panel(
 
                 ui.label(
                     RichText::new(format!(
-                        "{}  |  {}  |  {} instr  |  {}us  |  Plots: {}  Lines: {}  Boxes: {}  Labels: {}  Signals: {}  Alerts: {}",
+                        "{}  |  {}  |  {} instr  |  {}us  |  Plots: {}  Lines: {}  Boxes: {}  Labels: {}  Drawings: {}  Signals: {}  Alerts: {}",
                         res.language.label(),
                         if res.overlay { "overlay" } else { "pane" },
                         res.instructions,
@@ -587,6 +766,7 @@ pub fn render_piascript_panel(
                         res.lines.len(),
                         res.boxes.len(),
                         res.labels.len(),
+                        res.drawings.len(),
                         res.signals.len(),
                         res.alerts.len()
                     ))

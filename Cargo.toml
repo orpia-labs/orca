@@ -24,13 +24,13 @@ pia-sdk = { git = "https://github.com/orpia-labs/pia-sdk.git", rev = "0c1fc750b2
 egui = "0.37"
 eframe = "0.37"
 egui-charts = { git = "https://github.com/userFRM/egui-charts", rev = "5ae0b6071e41fe3ff8e507e9dbfbaa498aa36593", features = ["color-emoji"] }
-piavm-abi = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-ir = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-vm = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-dsl = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-pine = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-plugin = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
-piavm-egui-charts = { git = "https://github.com/orpia-labs/piavm.git", rev = "0ad991085f1b1af59238ca5a2f719b1d3acc7a2d" }
+piavm-abi = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-ir = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-vm = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-dsl = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-pine = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-plugin = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
+piavm-egui-charts = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }

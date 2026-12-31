@@ -3,7 +3,8 @@
 use std::path::Path;
 
 pub use piavm_abi::{
-    BarColor, ChartBox, ChartLabel, ChartLine, ExtendMode, LabelSize, LabelStyle, LineStyle,
+    BarColor, ChartBox, ChartDrawing, ChartLabel, ChartLine, ChartPoint, ExtendMode, LabelSize,
+    LabelStyle, LineStyle,
 };
 use piavm_abi::{BacktestConfig, Bar, Diagnostic, ExecutionLimits, ExecutionResult, SignalAction};
 use piavm_plugin::{PluginLimits, WasmPluginRuntime};
@@ -150,6 +151,8 @@ pub struct PiaScriptResult {
     #[serde(default)]
     pub labels: Vec<ChartLabel>,
     #[serde(default)]
+    pub drawings: Vec<ChartDrawing>,
+    #[serde(default)]
     pub bar_colors: Vec<BarColor>,
     #[serde(default)]
     pub alerts: Vec<PiaAlert>,
@@ -192,6 +195,7 @@ impl PiaScriptResult {
             lines: Vec::new(),
             boxes: Vec::new(),
             labels: Vec::new(),
+            drawings: Vec::new(),
             bar_colors: Vec::new(),
             alerts: Vec::new(),
             diagnostics,
@@ -323,6 +327,7 @@ impl PiaScriptResult {
             lines: exec.lines.clone(),
             boxes: exec.boxes.clone(),
             labels: exec.labels.clone(),
+            drawings: exec.drawings.clone(),
             bar_colors: exec.bar_colors.clone(),
             alerts,
             diagnostics: exec.diagnostics.clone(),
@@ -336,10 +341,22 @@ impl PiaScriptResult {
 
 /// Routes scripts containing Pine Script v5/v6 markers to `Pine`, otherwise `Pia`.
 pub fn detect_script_language(script: &str) -> PiaScriptLanguage {
+    const PINE_HEADER_MARKERS: &[&str] = &["//@version=", "indicator(", "strategy("];
+    if PINE_HEADER_MARKERS.iter().any(|m| script.contains(m)) {
+        return PiaScriptLanguage::Pine;
+    }
+    let has_pia_line = script.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with('#') || trimmed.starts_with("fn ")
+    });
+    if has_pia_line
+        || script.contains("elif ")
+        || script.contains("draw.")
+        || script.contains("orca.")
+    {
+        return PiaScriptLanguage::Pia;
+    }
     const PINE_MARKERS: &[&str] = &[
-        "//@version=",
-        "indicator(",
-        "strategy(",
         "strategy.entry",
         "strategy.exit",
         "strategy.close",
@@ -356,8 +373,6 @@ pub fn detect_script_language(script: &str) -> PiaScriptLanguage {
         "ta.crossover",
         "ta.crossunder",
         "hline(",
-        ":=",
-        "color.",
     ];
     if PINE_MARKERS.iter().any(|marker| script.contains(marker)) {
         PiaScriptLanguage::Pine
@@ -1041,5 +1056,29 @@ plot(p.price, title="Pivot", color=color.blue)
         assert_eq!(res.boxes.len(), 1);
         assert_eq!(res.labels.len(), 1);
         assert_eq!(res.labels[0].text, "BOS");
+    }
+
+    #[test]
+    fn executes_orca_native_draw_tools_in_piascript() {
+        let candles = sample_wave_candles();
+        let script = r##"
+# Native ORCA drawing test
+if barstate.islast:
+    draw.zone(pt(time[8], high[2]), pt(time, low[2]), fill=color.new("#3179f5", 76), extend=extend.right, text="OB")
+    draw.fib(pt(time[10], low[4]), pt(time, high[1]), color=color.blue)
+    draw.avwap(pt(time[8], close[8]), color=color.orange)
+    draw.table(pt(time, high), "Key\tVal\nBias\tBull", text_color=color.white)
+    orca.draw("parallel_channel", [pt(time[10], low[4]), pt(time[4], high[2]), pt(time[7], high[1])], color=color.green)
+"##;
+        assert_eq!(detect_script_language(script), PiaScriptLanguage::Pia);
+        let mut engine = PiaScriptEngine::new(&candles);
+        let res = engine.execute(script, Some(10_000.0));
+        assert!(res.success, "native draw failed: {:?}", res.error);
+        assert_eq!(res.drawings.len(), 5);
+        assert_eq!(res.drawings[0].tool, "rect");
+        assert_eq!(res.drawings[1].tool, "fibonacci_retracement");
+        assert_eq!(res.drawings[2].tool, "anchored_vwap");
+        assert_eq!(res.drawings[3].tool, "table");
+        assert_eq!(res.drawings[4].tool, "parallel_channel");
     }
 }

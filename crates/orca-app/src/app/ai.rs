@@ -1352,7 +1352,7 @@ impl OrcaApp {
                     font_size,
                     closed,
                 } => {
-                    let Some(resolved) = resolve_ai_drawing_tool(&tool) else {
+                    let Some(resolved) = crate::charts::resolve_drawing_tool(&tool) else {
                         return;
                     };
                     let pts: Vec<(DateTime<Utc>, f64)> =
@@ -1371,6 +1371,7 @@ impl OrcaApp {
                         label,
                         text,
                         group: ai_group,
+                        ..Default::default()
                     };
                     match target_chart.create_drawing_with_style(resolved, &pts, style) {
                         Ok(_) => (None, true, false),
@@ -1569,140 +1570,4 @@ fn parse_rgba_hex(hex: Option<&str>, fallback: [u8; 4]) -> [u8; 4] {
         }
     }
     fallback
-}
-
-fn resolve_ai_drawing_tool(raw: &str) -> Option<DrawingToolType> {
-    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
-    let tool = match key.as_str() {
-        "horizontal_line" | "horizontalline" | "hline" => DrawingToolType::HorizontalLine,
-        "horizontal_ray" | "horizontalray" | "hray" => DrawingToolType::HorizontalRay,
-        "vertical_line" | "verticalline" | "vline" => DrawingToolType::VerticalLine,
-        "cross_line" | "crossline" => DrawingToolType::CrossLine,
-        "trend_line" | "trendline" | "trend" => DrawingToolType::TrendLine,
-        "ray" => DrawingToolType::Ray,
-        "info_line" | "infoline" | "info" => DrawingToolType::InfoLine,
-        "extended_line" | "extendedline" | "extended" => DrawingToolType::ExtendedLine,
-        "trend_angle" | "trendangle" | "angle" => DrawingToolType::TrendAngle,
-        "parallel_channel" | "parallelchannel" | "channel" => DrawingToolType::ParallelChannel,
-        "regression_trend" | "regressiontrend" | "regression" | "linear_regression" => {
-            DrawingToolType::RegressionTrend
-        }
-        "flat_top_bottom" | "flattopbottom" | "flat_channel" => DrawingToolType::FlatTopBottom,
-        "disjoint_channel" | "disjointchannel" => DrawingToolType::DisjointChannel,
-        "pitchfork" | "andrews_pitchfork" | "andrews" => DrawingToolType::Pitchfork,
-        "schiff_pitchfork" | "schiffpitchfork" | "schiff" => DrawingToolType::SchiffPitchfork,
-        "modified_schiff_pitchfork" | "modifiedschiffpitchfork" | "modified_schiff" => {
-            DrawingToolType::ModifiedSchiffPitchfork
-        }
-        "inside_pitchfork" | "insidepitchfork" => DrawingToolType::InsidePitchfork,
-        "fibonacci_retracement" | "fibonacciretracement" | "fib_retracement" | "fib" => {
-            DrawingToolType::FibonacciRetracement
-        }
-        "fibonacci_extension" | "fibonacciextension" | "fib_extension" | "fib_ext" => {
-            DrawingToolType::FibonacciExtension
-        }
-        "fibonacci_channel" | "fibonaccichannel" | "fib_channel" => {
-            DrawingToolType::FibonacciChannel
-        }
-        "fibonacci_time_zones" | "fibonaccitimezones" | "fib_time_zones" => {
-            DrawingToolType::FibonacciTimeZones
-        }
-        "fibonacci_speed_fan" | "fibonaccispeedfan" | "fib_speed_fan" | "speed_fan" => {
-            DrawingToolType::FibonacciSpeedFan
-        }
-        "trend_based_fib_time" | "trendbasedfibtime" | "fib_trend_time" => {
-            DrawingToolType::TrendBasedFibTime
-        }
-        "fibonacci_circles" | "fibonaccicircles" | "fib_circles" => {
-            DrawingToolType::FibonacciCircles
-        }
-        "fibonacci_spiral" | "fibonaccispiral" | "fib_spiral" | "spiral" => {
-            DrawingToolType::FibonacciSpiral
-        }
-        "fibonacci_speed_resistance_arcs"
-        | "fibonaccispeedresistancearcs"
-        | "fib_arcs"
-        | "arcs" => DrawingToolType::FibonacciSpeedResistanceArcs,
-        "fibonacci_wedge" | "fibonacciwedge" | "fib_wedge" => DrawingToolType::FibonacciWedge,
-        "pitchfan" | "pitch_fan" => DrawingToolType::Pitchfan,
-        "gann_box" | "gannbox" => DrawingToolType::GannBox,
-        "gann_square" | "gannsquare" => DrawingToolType::GannSquare,
-        "gann_fixed" | "gannfixed" => DrawingToolType::GannFixed,
-        "gann_fan" | "gannfan" | "gann" => DrawingToolType::GannFan,
-        "xabcd_pattern" | "xabcdpattern" | "xabcd" => DrawingToolType::XABCDPattern,
-        "cypher_pattern" | "cypherpattern" | "cypher" => DrawingToolType::CypherPattern,
-        "head_and_shoulders" | "headandshoulders" | "h&s" => DrawingToolType::HeadAndShoulders,
-        "abcd_pattern" | "abcdpattern" | "abcd" => DrawingToolType::ABCDPattern,
-        "triangle_pattern" | "trianglepattern" => DrawingToolType::TrianglePattern,
-        "three_drives_pattern" | "threedrivespattern" | "three_drives" => {
-            DrawingToolType::ThreeDrivesPattern
-        }
-        "elliott_impulse" | "elliottimpulse" | "impulse_wave" => DrawingToolType::ElliottImpulse,
-        "elliott_correction" | "elliottcorrection" | "abc" => DrawingToolType::ElliottCorrection,
-        "elliott_triangle" | "elliotttriangle" => DrawingToolType::ElliottTriangle,
-        "elliott_double_combo" | "elliottdoublecombo" | "wxy" => {
-            DrawingToolType::ElliottDoubleCombo
-        }
-        "elliott_triple_combo" | "elliotttriplecombo" | "wxyxz" => {
-            DrawingToolType::ElliottTripleCombo
-        }
-        "cyclic_lines" | "cycliclines" | "cyclic" => DrawingToolType::CyclicLines,
-        "time_cycles" | "timecycles" => DrawingToolType::TimeCycles,
-        "sine_line" | "sineline" | "sine" => DrawingToolType::SineLine,
-        "long_pos" | "longpos" | "long_position" | "longposition" | "long" => {
-            DrawingToolType::LongPos
-        }
-        "short_pos" | "shortpos" | "short_position" | "shortposition" | "short" => {
-            DrawingToolType::ShortPos
-        }
-        "forecast" | "prediction" => DrawingToolType::Forecast,
-        "bars_pattern" | "barspattern" => DrawingToolType::BarsPattern,
-        "ghost_feed" | "ghostfeed" => DrawingToolType::GhostFeed,
-        "projection_tool" | "projectiontool" | "projection" => DrawingToolType::ProjectionTool,
-        "anchored_vwap" | "anchoredvwap" | "avwap" => DrawingToolType::AnchoredVWAP,
-        "fixed_range_volume_profile" | "fixedrangevolumeprofile" | "fixed_range_vp" => {
-            DrawingToolType::FixedRangeVolumeProfile
-        }
-        "anchored_volume_profile" | "anchoredvolumeprofile" | "anchored_vp" => {
-            DrawingToolType::AnchoredVolumeProfile
-        }
-        "measure" | "ruler" => DrawingToolType::Measure,
-        "price_range" | "pricerange" => DrawingToolType::PriceRange,
-        "date_range" | "daterange" | "time_range" => DrawingToolType::DateRange,
-        "date_and_price_range" | "dateandpricerange" => DrawingToolType::DateAndPriceRange,
-        "brush" | "freehand" | "paintbrush" => DrawingToolType::Brush,
-        "highlighter" | "highlight" => DrawingToolType::Highlighter,
-        "arrow_marker" | "arrowmarker" => DrawingToolType::ArrowMarker,
-        "arrow" => DrawingToolType::Arrow,
-        "arrow_mark_up" | "arrowmarkup" | "arrow_up" => DrawingToolType::ArrowMarkUp,
-        "arrow_mark_down" | "arrowmarkdown" | "arrow_down" => DrawingToolType::ArrowMarkDown,
-        "arrow_mark_left" | "arrowmarkleft" | "arrow_left" => DrawingToolType::ArrowMarkLeft,
-        "arrow_mark_right" | "arrowmarkright" | "arrow_right" => DrawingToolType::ArrowMarkRight,
-        "rect" | "rectangle" => DrawingToolType::Rect,
-        "rotated_rect" | "rotatedrect" => DrawingToolType::RotatedRect,
-        "path" | "multipath" => DrawingToolType::Path,
-        "circle" => DrawingToolType::Circle,
-        "ellipse" | "oval" => DrawingToolType::Ellipse,
-        "polyline" | "poly_line" | "multiline" => DrawingToolType::Polyline,
-        "triangle" => DrawingToolType::Triangle,
-        "arc" => DrawingToolType::Arc,
-        "sector" => DrawingToolType::Sector,
-        "curve" | "bezier_quadro" => DrawingToolType::Curve,
-        "double_curve" | "doublecurve" | "bezier_cubic" => DrawingToolType::DoubleCurve,
-        "text_label" | "textlabel" | "text" | "label" => DrawingToolType::TextLabel,
-        "anchored_text" | "anchoredtext" => DrawingToolType::AnchoredText,
-        "note" | "text_note" | "textnote" => DrawingToolType::Note,
-        "price_note" | "pricenote" => DrawingToolType::PriceNote,
-        "anchored_note" | "anchorednote" | "pin" => DrawingToolType::AnchoredNote,
-        "table" => DrawingToolType::Table,
-        "callout" => DrawingToolType::Callout,
-        "comment" => DrawingToolType::Comment,
-        "price_label" | "pricelabel" => DrawingToolType::PriceLabel,
-        "signpost" => DrawingToolType::Signpost,
-        "flag_note" | "flagnote" | "flag" | "flagmark" => DrawingToolType::FlagNote,
-        "font_icon" | "fonticon" | "icon" | "emoji" => DrawingToolType::FontIcon,
-        "sticker" => DrawingToolType::Sticker,
-        _ => return None,
-    };
-    Some(tool)
 }

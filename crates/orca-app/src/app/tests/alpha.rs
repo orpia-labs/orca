@@ -441,6 +441,102 @@ if bar_index == 5
 }
 
 #[test]
+fn piavm_translucent_boxes_preserve_unmultiplied_rgba_and_extend_right() {
+    let (mut app, dir, _ctx) = test_app();
+    let pine = r##"//@version=5
+indicator("Translucent Box", overlay=true)
+if barstate.islast
+    box.new(chart.point.new(time[5], na, high), chart.point.new(time, na, low), xloc=xloc.bar_time, bgcolor=color.new(#3179f5, 80), border_color=na, extend=extend.right)
+    label.new(chart.point.new(time, na, high), 'BOS', xloc=xloc.bar_time, color=color(na), textcolor=color.green, style=label.style_label_down, size=size.tiny)
+"##;
+    app.run_piascript(pine.to_string(), 10_000.0);
+    let res = app.alpha_piascript.last_result.as_ref().expect("result");
+    assert!(res.success, "pine failed: {:?}", res.error);
+    let drawings = &app.chart_panel.chart().drawings().drawings;
+    let rect = drawings
+        .iter()
+        .find(|d| {
+            d.tool_type == DrawingToolType::Rect
+                && d.group.as_deref() == Some(crate::charts::PIAVM_DRAWING_GROUP)
+        })
+        .expect("Rect drawing created");
+    assert_eq!(rect.fill_color, Some([0x31, 0x79, 0xf5, 0x33]));
+    assert_eq!(rect.color, [0, 0, 0, 0]);
+    assert!(rect.stroke_width > 0.0);
+    assert!(rect.extend_right);
+
+    let lbl = drawings
+        .iter()
+        .find(|d| {
+            d.tool_type == DrawingToolType::TextLabel
+                && d.group.as_deref() == Some(crate::charts::PIAVM_DRAWING_GROUP)
+        })
+        .expect("Label drawing created");
+    assert!(!lbl.background);
+    assert!(!lbl.border);
+
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn piavm_orca_smc_preset_and_all_chart_tools_render_cleanly() {
+    let (mut app, dir, _ctx) = test_app();
+    let before = app.chart_panel.drawing_count();
+
+    app.run_piascript(
+        crate::views::alpha::piascript::PRESET_SMC_ORCA.to_string(),
+        10_000.0,
+    );
+    let smc = app.alpha_piascript.last_result.as_ref().expect("smc result");
+    assert!(smc.success, "PRESET_SMC_ORCA failed: {:?}", smc.error);
+    assert!(
+        smc.drawings.len() >= 8,
+        "expected SMC Suite drawings >= 8, got {}",
+        smc.drawings.len()
+    );
+    assert!(app.chart_panel.drawing_count() > before);
+
+    let multi = r##"
+# All major ORCA chart tools test
+if barstate.islast:
+    orca.draw("parallel_channel", [pt(time[12], low[5]), pt(time[4], high[2]), pt(time[8], high[1])], color=color.green)
+    orca.draw("long_pos", [pt(time[6], close[6]), pt(time, close[6] + 5.0), pt(time, close[6] - 3.0)])
+    orca.draw("short_pos", [pt(time[5], close[5]), pt(time, close[5] - 5.0), pt(time, close[5] + 3.0)])
+    orca.draw("fixed_range_volume_profile", [pt(time[15], low[5]), pt(time, high[1])], color=color.aqua)
+    orca.draw("callout", [pt(time[3], high[3]), pt(time, high[3] + 2.0)], text="Breakout")
+    orca.draw("arrow_up", [pt(time[2], low[2])], color=color.green)
+    orca.draw("polyline", [pt(time[8], low[4]), pt(time[5], high[2]), pt(time[2], close)], color=color.yellow)
+    orca.draw("table", [pt(time, high)], text="Key\tVal\nMode\tLive", text_color=color.white)
+    orca.draw("fibonacci_retracement", [pt(time[14], low[6]), pt(time, high[1])], color=color.blue)
+    orca.draw("anchored_vwap", [pt(time[10], close[10])], color=color.orange)
+    orca.draw("rect", [pt(time[7], high[2]), pt(time, low[2])], fill=color.new("#3179f5", 75), color="#00000000", extend=extend.right)
+"##;
+    app.run_piascript(multi.to_string(), 10_000.0);
+    let mres = app.alpha_piascript.last_result.as_ref().expect("multi result");
+    assert!(mres.success, "multi-tool failed: {:?}", mres.error);
+    assert_eq!(mres.drawings.len(), 11);
+    let group_drawings: Vec<_> = app
+        .chart_panel
+        .chart()
+        .drawings()
+        .drawings
+        .iter()
+        .filter(|d| d.group.as_deref() == Some(crate::charts::PIAVM_DRAWING_GROUP))
+        .collect();
+    assert_eq!(group_drawings.len(), 11);
+    let rect = group_drawings
+        .iter()
+        .find(|d| d.tool_type == DrawingToolType::Rect)
+        .expect("multi rect");
+    assert_eq!(rect.fill_color, Some([0x31, 0x79, 0xf5, 0x40]));
+    assert!(rect.extend_right);
+
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn alpha_indicator_and_chart_prefs_auto_persist_across_reopen() {
     let dir = std::env::temp_dir().join(format!(
         "orca-alpha-persist-{}",
