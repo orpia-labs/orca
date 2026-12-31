@@ -55,6 +55,9 @@ use crate::theme::OrcaTheme;
 /// Group identifier assigned to overlays plotted by the ORCA Alpha AI technical agent.
 pub const AI_DRAWING_GROUP: &str = "orca_ai";
 
+/// Group identifier assigned to drawing primitives emitted by PiaVM scripts.
+pub const PIAVM_DRAWING_GROUP: &str = "orca_piavm";
+
 /// Summary of mutations observed while rendering the interactive chart for a single frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ChartMutationFlags {
@@ -1541,6 +1544,130 @@ impl OrcaChartPanel {
             self.chart.drawings_mut().delete_drawings(&ids);
         }
         count
+    }
+
+    pub fn clear_piavm_drawings(&mut self) -> usize {
+        let mut ids = Vec::new();
+        for d in &mut self.chart.drawings_mut().drawings {
+            if d.group.as_deref() == Some(PIAVM_DRAWING_GROUP) {
+                d.locked = false;
+                ids.push(d.id);
+            }
+        }
+        let count = ids.len();
+        if !ids.is_empty() {
+            self.chart.drawings_mut().delete_drawings(&ids);
+        }
+        count
+    }
+
+    pub fn apply_piavm_drawings(
+        &mut self,
+        lines: &[orca_core::piascript::ChartLine],
+        boxes: &[orca_core::piascript::ChartBox],
+        labels: &[orca_core::piascript::ChartLabel],
+    ) -> usize {
+        use orca_core::piascript::{
+            ExtendMode as PiaExtend, LabelSize as PiaLabelSize, LineStyle as PiaLineStyle,
+        };
+        let to_rgba = |raw: &str| -> [u8; 4] {
+            let c = piavm_egui_charts::parse_color(raw);
+            [c.r(), c.g(), c.b(), c.a()]
+        };
+        let to_line_style = |style: PiaLineStyle| match style {
+            PiaLineStyle::Solid => LineStyle::Solid,
+            PiaLineStyle::Dashed => LineStyle::Dashed,
+            PiaLineStyle::Dotted => LineStyle::Dotted,
+        };
+        let to_font_size = |size: PiaLabelSize| match size {
+            PiaLabelSize::Tiny => 9.5,
+            PiaLabelSize::Small => 11.0,
+            PiaLabelSize::Normal => 12.5,
+            PiaLabelSize::Large => 14.0,
+            PiaLabelSize::Huge => 16.0,
+        };
+
+        let mut created = 0usize;
+        for line in lines {
+            if !line.y1.is_finite()
+                || !line.y2.is_finite()
+                || line.x1_time <= 0
+                || line.x2_time <= 0
+            {
+                continue;
+            }
+            let tool = if matches!(line.extend, PiaExtend::Right | PiaExtend::Both) {
+                DrawingToolType::Ray
+            } else {
+                DrawingToolType::TrendLine
+            };
+            let pts = [
+                (piavm_egui_charts::timestamp_to_utc(line.x1_time), line.y1),
+                (piavm_egui_charts::timestamp_to_utc(line.x2_time), line.y2),
+            ];
+            let style = DrawingStyleSpec {
+                color: Some(to_rgba(&line.color)),
+                line_style: Some(to_line_style(line.style)),
+                stroke_width: Some(line.width.max(0.5)),
+                group: Some(PIAVM_DRAWING_GROUP.to_string()),
+                ..Default::default()
+            };
+            if self.create_drawing_with_style(tool, &pts, style).is_ok() {
+                created += 1;
+            }
+        }
+
+        for bx in boxes {
+            if !bx.top.is_finite()
+                || !bx.bottom.is_finite()
+                || bx.left_time <= 0
+                || bx.right_time <= 0
+            {
+                continue;
+            }
+            let pts = [
+                (piavm_egui_charts::timestamp_to_utc(bx.left_time), bx.top),
+                (piavm_egui_charts::timestamp_to_utc(bx.right_time), bx.bottom),
+            ];
+            let style = DrawingStyleSpec {
+                color: Some(bx.border_color.as_deref().map_or([0, 0, 0, 0], to_rgba)),
+                fill_color: bx.bg_color.as_deref().map(to_rgba),
+                line_style: Some(to_line_style(bx.border_style)),
+                stroke_width: Some(bx.border_width.max(0.0)),
+                text: bx.text.clone().filter(|t| !t.trim().is_empty()),
+                group: Some(PIAVM_DRAWING_GROUP.to_string()),
+                ..Default::default()
+            };
+            if self
+                .create_drawing_with_style(DrawingToolType::Rect, &pts, style)
+                .is_ok()
+            {
+                created += 1;
+            }
+        }
+
+        for lbl in labels {
+            if !lbl.price.is_finite() || lbl.time <= 0 || lbl.text.trim().is_empty() {
+                continue;
+            }
+            let pts = [(piavm_egui_charts::timestamp_to_utc(lbl.time), lbl.price)];
+            let style = DrawingStyleSpec {
+                color: Some(to_rgba(&lbl.text_color)),
+                font_size: Some(to_font_size(lbl.size)),
+                label: Some(lbl.text.clone()),
+                text: Some(lbl.text.clone()),
+                group: Some(PIAVM_DRAWING_GROUP.to_string()),
+                ..Default::default()
+            };
+            if self
+                .create_drawing_with_style(DrawingToolType::TextLabel, &pts, style)
+                .is_ok()
+            {
+                created += 1;
+            }
+        }
+
+        created
     }
 
     pub fn list_drawings_summary(&self) -> Vec<Value> {

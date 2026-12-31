@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+pub use piavm_abi::{
+    BarColor, ChartBox, ChartLabel, ChartLine, ExtendMode, LabelSize, LabelStyle, LineStyle,
+};
 use piavm_abi::{BacktestConfig, Bar, Diagnostic, ExecutionLimits, ExecutionResult, SignalAction};
 use piavm_plugin::{PluginLimits, WasmPluginRuntime};
 use serde::{Deserialize, Serialize};
@@ -141,6 +144,14 @@ pub struct PiaScriptResult {
     #[serde(default)]
     pub hlines: Vec<PiaHLine>,
     #[serde(default)]
+    pub lines: Vec<ChartLine>,
+    #[serde(default)]
+    pub boxes: Vec<ChartBox>,
+    #[serde(default)]
+    pub labels: Vec<ChartLabel>,
+    #[serde(default)]
+    pub bar_colors: Vec<BarColor>,
+    #[serde(default)]
     pub alerts: Vec<PiaAlert>,
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
@@ -178,6 +189,10 @@ impl PiaScriptResult {
             overlay: true,
             language,
             hlines: Vec::new(),
+            lines: Vec::new(),
+            boxes: Vec::new(),
+            labels: Vec::new(),
+            bar_colors: Vec::new(),
             alerts: Vec::new(),
             diagnostics,
             instructions: 0,
@@ -305,6 +320,10 @@ impl PiaScriptResult {
             overlay: exec.overlay,
             language,
             hlines,
+            lines: exec.lines.clone(),
+            boxes: exec.boxes.clone(),
+            labels: exec.labels.clone(),
+            bar_colors: exec.bar_colors.clone(),
             alerts,
             diagnostics: exec.diagnostics.clone(),
             instructions,
@@ -995,5 +1014,32 @@ if ta.crossunder(r, overbought)
         assert_eq!(res.plots[0].color, "#38bdf8");
         assert_eq!(res.plots[0].values[0], Some(candles[0].close));
         assert!(res.instructions > 0);
+    }
+
+    #[test]
+    fn executes_pine_v5_smc_udt_arrays_and_drawings() {
+        let candles = sample_wave_candles();
+        let pine = r##"//@version=5
+indicator("SMC Test", overlay=true)
+type pivot
+    float price
+    int ts
+var pivot p = pivot.new(na, time)
+var array<box> obs = array.new<box>()
+if bar_index == 5
+    p.price := high
+    p.ts := time
+    line.new(chart.point.new(time[3], na, high[3]), chart.point.new(time, na, high), xloc=xloc.bar_time, color=color.green, style=line.style_dashed)
+    obs.push(box.new(chart.point.new(time[3], na, high), chart.point.new(time, na, low), xloc=xloc.bar_time, bgcolor=color.new(#089981, 80), border_color=color(na)))
+    label.new(chart.point.new(time, na, high), 'BOS', xloc=xloc.bar_time, color=color(na), textcolor=color.green, style=label.style_label_down, size=size.small)
+plot(p.price, title="Pivot", color=color.blue)
+"##;
+        let mut engine = PiaScriptEngine::new(&candles);
+        let res = engine.execute(pine, Some(10_000.0));
+        assert!(res.success, "SMC pine failed: {:?}", res.error);
+        assert_eq!(res.lines.len(), 1);
+        assert_eq!(res.boxes.len(), 1);
+        assert_eq!(res.labels.len(), 1);
+        assert_eq!(res.labels[0].text, "BOS");
     }
 }

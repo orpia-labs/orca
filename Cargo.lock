@@ -3829,16 +3829,16 @@ dependencies = [
 
 [[package]]
 name = "piavm-abi"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "piavm-dsl"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "piavm-abi",
  "piavm-ir",
@@ -3846,8 +3846,8 @@ dependencies = [
 
 [[package]]
 name = "piavm-egui-charts"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "chrono",
  "ecolor",
@@ -3861,8 +3861,8 @@ dependencies = [
 
 [[package]]
 name = "piavm-ir"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "piavm-abi",
  "serde",
@@ -3870,8 +3870,8 @@ dependencies = [
 
 [[package]]
 name = "piavm-pine"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "piavm-abi",
  "piavm-ir",
@@ -3879,8 +3879,8 @@ dependencies = [
 
 [[package]]
 name = "piavm-plugin"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "piavm-abi",
  "piavm-vm",
@@ -3891,8 +3891,8 @@ dependencies = [
 
 [[package]]
 name = "piavm-vm"
-version = "0.3.0"
-source = "git+https://github.com/orpia-labs/piavm.git?rev=118d561514a3dfceb4b10522d2ab4d2c4194f298#118d561514a3dfceb4b10522d2ab4d2c4194f298"
+version = "0.4.0"
+source = "git+https://github.com/orpia-labs/piavm.git?rev=0ad991085f1b1af59238ca5a2f719b1d3acc7a2d#0ad991085f1b1af59238ca5a2f719b1d3acc7a2d"
 dependencies = [
  "piavm-abi",
  "piavm-ir",

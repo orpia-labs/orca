@@ -578,12 +578,15 @@ pub fn render_piascript_panel(
 
                 ui.label(
                     RichText::new(format!(
-                        "{}  |  {}  |  {} instr  |  {}us  |  Plots: {}  Signals: {}  Alerts: {}",
+                        "{}  |  {}  |  {} instr  |  {}us  |  Plots: {}  Lines: {}  Boxes: {}  Labels: {}  Signals: {}  Alerts: {}",
                         res.language.label(),
                         if res.overlay { "overlay" } else { "pane" },
                         res.instructions,
                         res.compile_time_us.saturating_add(res.exec_time_us),
                         res.plots.len(),
+                        res.lines.len(),
+                        res.boxes.len(),
+                        res.labels.len(),
                         res.signals.len(),
                         res.alerts.len()
                     ))

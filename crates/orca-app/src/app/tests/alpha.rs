@@ -406,6 +406,41 @@ fn piascript_run_updates_chart_indicators_and_markers() {
 }
 
 #[test]
+fn piavm_drawings_preserve_user_drawings_and_clear_cleanly() {
+    let (mut app, dir, _ctx) = test_app();
+    let bars = app.chart_panel.bars();
+    assert!(bars.len() >= 10);
+    let user_ts = bars[2].time;
+    let user_price = bars[2].high;
+    app.chart_panel
+        .create_drawing(DrawingToolType::HorizontalLine, &[(user_ts, user_price)])
+        .expect("user drawing created");
+    let before = app.chart_panel.drawing_count();
+
+    let pine = r##"//@version=5
+indicator("SMC Drawings", overlay=true)
+if bar_index == 5
+    line.new(chart.point.new(time[3], na, high[3]), chart.point.new(time, na, high), xloc=xloc.bar_time, color=color.green, style=line.style_dashed)
+    box.new(chart.point.new(time[3], na, high), chart.point.new(time, na, low), xloc=xloc.bar_time, bgcolor=color.new(#089981, 80), border_color=color(na))
+    label.new(chart.point.new(time, na, high), 'BOS', xloc=xloc.bar_time, color=color(na), textcolor=color.green, style=label.style_label_down, size=size.small)
+"##;
+    app.run_piascript(pine.to_string(), 10_000.0);
+    let res = app.alpha_piascript.last_result.as_ref().expect("result");
+    assert!(res.success, "SMC pine failed: {:?}", res.error);
+    assert_eq!(res.lines.len(), 1);
+    assert_eq!(res.boxes.len(), 1);
+    assert_eq!(res.labels.len(), 1);
+    assert_eq!(app.chart_panel.drawing_count(), before + 3);
+
+    let cleared = app.chart_panel.clear_piavm_drawings();
+    assert_eq!(cleared, 3);
+    assert_eq!(app.chart_panel.drawing_count(), before);
+
+    app.core.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn alpha_indicator_and_chart_prefs_auto_persist_across_reopen() {
     let dir = std::env::temp_dir().join(format!(
         "orca-alpha-persist-{}",

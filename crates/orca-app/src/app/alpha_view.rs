@@ -901,6 +901,7 @@ impl OrcaApp {
                                         for id in std::mem::take(&mut self.alpha_script_series) {
                                             self.chart_panel.remove_study(id);
                                         }
+                                        self.chart_panel.clear_piavm_drawings();
                                         self.chart_panel.set_markers(Vec::new());
                                         self.alpha_piascript.last_result = None;
                                         self.alpha_piascript.overlay_error = None;
