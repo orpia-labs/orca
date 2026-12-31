@@ -4,6 +4,13 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.11.0] - 2026-12-31
+
+### Added
+
+- Upgraded PiaVM to v0.4.0 with full Pine Script v5 compatibility: user-defined types (`type` + fields + methods), reference-semantic typed `array<T>` operations, `switch`, `for [idx, item] in`, persistent `var`/`varip` locals, `plotcandle`/`barcolor`, `str.format`, `color.new`, and causal higher-timeframe `request.security`.
+- Added native `egui-charts` rendering for Pine Script `line.new`, `box.new`, and `label.new` drawings in F2 Alpha charts under an isolated `orca_piavm` group that preserves user-drawn annotations, plus live `Lines / Boxes / Labels` telemetry in `PIAVM STUDIO`.
+
 ## [3.10.0] - 2026-12-30
 
 ### Added
