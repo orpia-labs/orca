@@ -33,7 +33,7 @@ piavm-plugin = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c
 piavm-egui-charts = { git = "https://github.com/orpia-labs/piavm.git", rev = "712d91c27a039c93ee96a22aa9e6fbb2536a202d" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 sha2 = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 base64 = "0.22"
 aws-lc-rs = "1"
 semver = "1"
